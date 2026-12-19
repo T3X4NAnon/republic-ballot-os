@@ -1,11 +1,20 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Republic Ballot OS — Precinct Tabulator</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <script>
+    (function () {
+      var theme = "light";
+      try {
+        theme = localStorage.getItem("rbo-kiosk-theme") === "dark" ? "dark" : "light";
+      } catch (error) {}
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +26,7 @@
       <div id="integrity-pill" class="pill">Integrity: checking…</div>
       <div id="airgap-pill" class="pill">Air-gap: checking…</div>
       <div id="session-pill" class="pill">Precinct: closed</div>
+      <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">Light / Dark</button>
     </div>
   </header>
 

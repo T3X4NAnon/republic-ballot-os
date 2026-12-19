@@ -2,6 +2,31 @@ const state = {
   session: null,
 };
 
+const THEME_KEY = "rbo-kiosk-theme";
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", next);
+  const toggle = document.getElementById("theme-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-pressed", next === "dark" ? "true" : "false");
+    toggle.textContent = next === "dark" ? "Light / Dark: Dark" : "Light / Dark: Light";
+  }
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch (error) {}
+}
+
+applyTheme(currentTheme());
+
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  applyTheme(currentTheme() === "light" ? "dark" : "light");
+});
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const contentType = response.headers.get("content-type") || "";

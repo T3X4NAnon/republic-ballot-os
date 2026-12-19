@@ -20,11 +20,17 @@ def test_index_and_static_assets_are_offline():
     assert "Scan paper ballot" in home.text
     assert 'id="export-link"' in home.text
     assert "hidden" in home.text
+    assert 'data-theme="light"' in home.text
+    assert "Light / Dark" in home.text
     css = client.get("/static/app.css")
     js = client.get("/static/app.js")
     assert css.status_code == 200
     assert js.status_code == 200
     assert "[hidden]" in css.text
+    assert "--bg: #f5f7fa;" in css.text
+    assert "--panel: #ffffff;" in css.text
+    assert "--ink: #0f172a;" in css.text
+    assert "rbo-kiosk-theme" in js.text
     assert "http://" not in css.text
     assert "https://" not in js.text
     assert "demo" not in js.text.lower()

@@ -55,7 +55,7 @@ wireless firmware. Kernel network modules are blacklisted in
 ```
 crypto/          ML-DSA-65 signing, SHA3-256 audit log, offline verifier
 tabulator/       Ballot spec, OMR, scanner, printer, precinct session
-ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS)
+ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS, light theme by default)
 os-build/        Reproducible Debian minbase live-ISO pipeline
 demo/            Non-partisan sample election definition
 tests/           pytest suite and printable test-ballot generator
