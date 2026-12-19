@@ -45,8 +45,19 @@ def test_mldsa65_rejects_wrong_key():
     assert public_key_fingerprint(public_key) != public_key_fingerprint(other_public)
 
 
-def test_deterministic_signatures_are_stable():
-    _, secret_key = generate_keypair()
-    first = sign_bytes(secret_key, b"same payload", deterministic=True)
-    second = sign_bytes(secret_key, b"same payload", deterministic=True)
-    assert first == second
+def test_hedged_signatures_verify():
+    public_key, secret_key = generate_keypair()
+    first = sign_bytes(secret_key, b"same payload")
+    second = sign_bytes(secret_key, b"same payload")
+    assert verify_bytes(public_key, b"same payload", first) is True
+    assert verify_bytes(public_key, b"same payload", second) is True
+
+
+def test_signer_uses_liboqs_not_dilithium():
+    import sys
+
+    from crypto import liboqs
+
+    assert "dilithium_py" not in sys.modules
+    assert liboqs.ALGORITHM == b"ML-DSA-65"
+    assert liboqs.library_path()

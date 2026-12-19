@@ -19,7 +19,7 @@ from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify
 
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
-BUNDLE_VERSION = "0.1.1"
+BUNDLE_VERSION = "0.1.2"
 
 
 def tally_from_cvrs(cvrs: list[dict[str, Any]], contests: list[dict[str, Any]]) -> dict[str, Any]:

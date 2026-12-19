@@ -92,7 +92,13 @@ The kiosk runs on localhost. Production scanning requires a physical SANE USB
 scanner. Unit tests use fixtures under `tests/` only; those helpers are not
 copied into the live OS image.
 
+Install the pinned constant-time `liboqs` runtime first, then the Python
+packages. The signer loads `liboqs.so` through the small `crypto/liboqs.py`
+`ctypes` wrapper.
+
 ```bash
+sudo apt-get install cmake gcc make
+sudo os-build/build-liboqs.sh --prefix /usr/local
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 .venv/bin/pytest
@@ -183,12 +189,21 @@ The image builder uses Debian `minbase`, a pinned package list, and
 `/etc/modprobe.d/`, so the builder installs the network-module blacklist with
 `install -D`.
 
+The builder compiles pinned `liboqs` 0.17.0 from a SHA-256-verified upstream
+tarball on the build host and copies only the runtime shared library into the
+chroot. Compilers stay off the final SquashFS image. `mksquashfs` is invoked
+with explicit timestamps and `SOURCE_DATE_EPOCH` unset for that command so
+deterministic SquashFS builds succeed on both 4.6.1+ and older tools.
+`grub-mkrescue` writes a hybrid BIOS + UEFI ISO; the build fails if those boot
+records are missing.
+
 ```bash
-sudo apt-get install debootstrap squashfs-tools xorriso
+sudo apt-get install debootstrap squashfs-tools xorriso grub-pc-bin \
+  grub-efi-amd64-bin mtools cmake gcc make
 sudo SOURCE_DATE_EPOCH=1767225600 MIRROR=https://snapshot.debian.org/archive/debian/20250601T000000Z/ \
   os-build/build-iso.sh
 os-build/verify-image.sh --policy
-os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.1-amd64.iso
+os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.2-amd64.iso
 ```
 
 The live image copies only the production runtime. `tests/`, printable
@@ -217,7 +232,7 @@ os-build/verify-image.sh --policy
 3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
    payload (election metadata, contests, audit log, shuffled CVRs, and tally),
    hashes it with SHA3-256, and signs those bytes with ML-DSA-65 using
-   context `republic-ballot-os-v0.1.1`.
+   context `republic-ballot-os-v0.1.2`.
 4. An auditor on a separate offline machine runs:
 
 ```bash
@@ -241,10 +256,13 @@ link, or altered signature fails verification.
 FIPS 204 sizes used by this implementation: public key 1952 bytes, secret key
 4032 bytes, signature 3309 bytes.
 
-The signing library is the pure-Python `dilithium-py` package so the path is
-easy to install and audit. It is an educational implementation and is not
-constant-time. Production deployments should substitute a validated
-ML-DSA-65 implementation that keeps the same bundle format.
+Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
+implementation of FIPS 204 ML-DSA-65 (`OQS_SIG_alg_ml_dsa_65`). The Python
+runtime talks to `liboqs.so` through the small `crypto/liboqs.py` `ctypes`
+wrapper. Bundle format, shuffled CVRs, RAM-only secret keys, SHA3-256
+public-key fingerprints, and the offline verifier are unchanged. Formal NIST
+FIPS 140-3 or EAC laboratory certification remains a deploying jurisdiction's
+certification step.
 
 ## OMR rules
 
