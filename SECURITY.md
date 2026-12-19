@@ -21,7 +21,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - An insider with physical access to the precinct scanner after polls open
 - A person who substitutes a USB stick, printer, or scanner
 - Malware introduced on removable media used to export a signed bundle
-- A local process that tries to call the kiosk API without the boot token
+- A browser or remote page that tries to call the kiosk API without the boot token
 - A remote attacker who can reach the machine only if the air gap fails
 - A later quantum adversary who can break classical signatures (RSA, ECDSA)
 - An observer who notes voter order and later inspects an exported CVR list
@@ -35,9 +35,52 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Boot of a writable or networked system that can exfiltrate ballot images
 - Publication of CVRs in scan order, with timestamps or sequential scan numbers
 - Substitution of an unwitnessed signing key
-- DNS-rebinding or unauthenticated localhost calls against the kiosk API
+- DNS-rebinding, cross-site browser requests, or unauthenticated localhost
+  calls against the kiosk API from a browser context
 - Verification of a bundle or multi-part recovery directory on a separate
   offline workstation
+
+### Local kiosk threat model
+
+The precinct UI is a single-user, read-only Chromium kiosk bound to
+`127.0.0.1:8080`. `GET /` injects the per-boot bearer token into
+`<meta name="rbo-kiosk-token">` so poll workers never type a secret.
+
+That design assumes one trusted kiosk user on a physically controlled
+machine:
+
+- Binding, the `Host` allow-list, disabled CORS, `Origin` checks, and
+  `Sec-Fetch-Site` checks reduce DNS-rebinding and browser CSRF risk.
+- The bearer token stops a browser page that cannot read the kiosk HTML
+  from calling `/api/` routes.
+- The token is **not** a local-process authentication boundary. Any process
+  that can open a TCP connection to `127.0.0.1:8080` can request `GET /`,
+  read the token, and call the API. On this appliance that process is
+  already inside the single-user kiosk trust boundary.
+- Passing the token only at Chromium launch would not change that local
+  process model, and it would break the current tap-only page load and the
+  existing kiosk tests that read the injected token.
+
+### CUPS CVE-2026-34990
+
+Debian LTS DLA-4952-1 (29 November 2026) updated Bookworm `cups` to
+`2.4.2-3+deb12u10` for CVE-2025-58436, CVE-2025-61915, and CVE-2026-27447.
+The image builder now requires installed `cups` `>= 2.4.2-3+deb12u10` from
+a post-2026-11-29 `debian-security` snapshot.
+
+CVE-2026-34990 is a separate upstream CUPS issue: a local unprivileged user
+can coerce `cupsd` into sending a reusable `Authorization: Local` token to
+an attacker-controlled localhost IPP service. Debian LTS has **not**
+confirmed that CVE as fixed in `2.4.2-3+deb12u10` or the later
+`2.4.2-3+deb12u11` regression update. This repository does not claim
+otherwise.
+
+Until Debian LTS lists CVE-2026-34990 as fixed, residual risk is reduced
+in depth by the air-gapped single-user kiosk. The companion printer-driver
+overlay keeps `cupsd` on localhost and `/run/cups/cups.sock`, and limits
+`ipp-usb` listeners to ports `60000`–`65535`. Those CUPS and IPP-USB
+controls reduce exposure; they are not a substitute for an upstream or
+Debian LTS patch.
 
 ### Out of scope for v0.1.2
 
@@ -47,6 +90,8 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Formal NIST FIPS 140-3 or EAC laboratory certification under any particular
   election statute
 - Recovery of ballots scanned after the last completed `RBO_DATA` checkpoint
+- Stopping a malicious process that already runs as the kiosk user on the
+  precinct machine
 
 ### Design responses
 
@@ -58,7 +103,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 | Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` per batch and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
 | Key substitution | Full ML-DSA-65 public-key SHA3-256 fingerprint printed on the opening zero tape, repeated on the closing tape, and shown in the kiosk status strip for witness comparison |
 | Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled batch checkpoints; reboot starts a new witnessed keypair as the next part |
-| Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; per-boot bearer token injected into the kiosk page |
+| Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; `Origin` and `Sec-Fetch-Site` checks; per-boot bearer token injected into the kiosk page. This is browser/CSRF hardening on a single-user localhost kiosk, not local-process authentication |
 | Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and batch checkpoints |
 | Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan human adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
@@ -125,8 +170,8 @@ the results on the opening zero tape envelope.
 - [ ] `docs/HARDWARE.md` records that `CVE-2026-34990` is not closed by Bookworm `DLA-4952-1`
 - [ ] USB scanners and printers enumerate locally; no LAN or mDNS discovery is required
 - [ ] Kiosk UI is reachable only at `http://127.0.0.1:8080`
-- [ ] Requests with a foreign `Host` header or without the kiosk bearer token
-      are rejected
+- [ ] Requests with a foreign `Host` header, a cross-site `Sec-Fetch-Site`,
+      or without the kiosk bearer token are rejected
 - [ ] The scan screen offers only **Scan paper ballot**; no demo or simulated scan control is present
 - [ ] A scan with no SANE USB scanner attached fails with a hardware error and records no CVR
 - [ ] Status bar SHA3-256 self-check matches the expected application digest

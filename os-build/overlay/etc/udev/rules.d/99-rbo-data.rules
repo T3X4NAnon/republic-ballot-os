@@ -1,6 +1,7 @@
 # Republic Ballot OS — Election Day data volume only.
-# Mount LABEL=RBO_DATA read-write. Do not automount any other USB storage.
-# The live OS boot media remains read-only.
+# Ask systemd to mount LABEL=RBO_DATA. Do not invoke the mount helper from
+# udev: slow USB devices can exceed udev's event timeout and get killed.
+# Other USB storage stays unmounted. The live OS boot media remains read-only.
 
-ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="RBO_DATA", RUN+="/usr/local/sbin/mount-rbo-data.sh"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="RBO_DATA", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-data-mount.service"
 ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_LABEL}!="RBO_DATA", ENV{UDISKS_IGNORE}="1"

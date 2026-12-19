@@ -7,6 +7,8 @@ BUILD_DIR="${ROOT}/os-build"
 PACKAGES="${BUILD_DIR}/packages.list"
 BLACKLIST="${BUILD_DIR}/modprobe.d/no-network.conf"
 LIBOQS_PIN="${BUILD_DIR}/liboqs.pin"
+CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
+SNAPSHOT_FLOOR_STAMP="20261129T000000Z"
 
 FORBIDDEN_PACKAGES=(
   network-manager
@@ -243,6 +245,42 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking Bookworm snapshot pin and CUPS LTS floor"
+  if grep -q '20250601T000000Z' "${BUILD_DIR}/build-iso.sh" "${ROOT}/README.md"; then
+    echo "FORBIDDEN: Bookworm snapshot pin is still 20250601T000000Z" >&2
+    failed=1
+  fi
+  if ! grep -q 'debian-security' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must install packages from debian-security; Bookworm LTS CUPS updates are not in the main debian archive" >&2
+    failed=1
+  fi
+  if ! grep -q "${CUPS_VERSION_FLOOR}" "${BUILD_DIR}/build-iso.sh" || ! grep -q "${CUPS_VERSION_FLOOR}" "${BUILD_DIR}/verify-image.sh"; then
+    echo "MISSING: cups version floor ${CUPS_VERSION_FLOOR} (DLA-4952-1)" >&2
+    failed=1
+  fi
+  snapshot_stamp="$(grep -E '^SNAPSHOT_STAMP=' "${BUILD_DIR}/build-iso.sh" | head -n1 | sed -E 's/.*:-([0-9]{8}T[0-9]{6}Z).*/\1/')"
+  security_stamp="$(grep -E '^SECURITY_SNAPSHOT_STAMP=' "${BUILD_DIR}/build-iso.sh" | head -n1 | sed -E 's/.*:-([0-9]{8}T[0-9]{6}Z).*/\1/')"
+  if [[ -z "${snapshot_stamp}" || "${snapshot_stamp}" < "${SNAPSHOT_FLOOR_STAMP}" ]]; then
+    echo "MISSING: debian snapshot stamp must be on or after 2026-11-29 (DLA-4952-1); got '${snapshot_stamp}'" >&2
+    failed=1
+  fi
+  if [[ -z "${security_stamp}" || "${security_stamp}" < "${SNAPSHOT_FLOOR_STAMP}" ]]; then
+    echo "MISSING: debian-security snapshot stamp must be on or after 2026-11-29 (DLA-4952-1); got '${security_stamp}'" >&2
+    failed=1
+  fi
+  if grep -E '^[^#]*RUN\+=' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-data.rules"; then
+    echo "FORBIDDEN: udev must not run the RBO_DATA mount helper from a RUN rule" >&2
+    failed=1
+  fi
+  if ! grep -q 'SYSTEMD_WANTS' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-data.rules"; then
+    echo "MISSING: udev must trigger rbo-data-mount.service via SYSTEMD_WANTS" >&2
+    failed=1
+  fi
+  if ! grep -q 'nosuid,nodev,noexec' "${BUILD_DIR}/overlay/usr/local/sbin/mount-rbo-data.sh"; then
+    echo "MISSING: RBO_DATA mount options nosuid,nodev,noexec" >&2
+    failed=1
+  fi
+
   echo "==> checking offline scanner and printer air-gap policy"
   if ! grep -q 'systemctl mask avahi-daemon.service' "${BUILD_DIR}/build-iso.sh"; then
     echo "MISSING: build-iso.sh must mask avahi-daemon.service" >&2
@@ -324,6 +362,7 @@ policy_check() {
     'trap cleanup EXIT' \
     'valid_local_usb_uri' \
     'valid_local_ipp_uri' \
+    'ipp_usb_queue_name' \
     'ipp://127.0.0.1:'; do
     if ! grep -Fq -- "${token}" "${helper}"; then
       echo "MISSING: USB helper hardening token: ${token}" >&2
@@ -356,6 +395,29 @@ policy_check() {
   fi
   if grep -Eiq 'DLA-4952-1.*(closes|fixes|resolved)|2\.4\.2-3\+deb12u10.*(closes|fixes|resolved)' "${ROOT}/docs/HARDWARE.md"; then
     echo "FORBIDDEN: HARDWARE.md must not claim DLA-4952-1 or deb12u10 closes CVE-2026-34990" >&2
+    failed=1
+  fi
+  if grep -q '20250601T000000Z' "${ROOT}/docs/HARDWARE.md"; then
+    echo "FORBIDDEN: HARDWARE.md must not hardcode the retired 20250601T000000Z snapshot" >&2
+    failed=1
+  fi
+  if ! grep -q '20261219T143539Z' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q '20261219T173317Z' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q '2.4.2-3+deb12u11' "${ROOT}/docs/HARDWARE.md"; then
+    echo "MISSING: HARDWARE.md must cite the verified 2026-12-19 snapshot pins and cups 2.4.2-3+deb12u11" >&2
+    failed=1
+  fi
+  if ! grep -q 'AuthType Default' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "MISSING: cupsd.conf must set AuthType Default on authenticated Limit blocks" >&2
+    failed=1
+  fi
+  if ! grep -q '^SystemGroup root lpadmin$' "${BUILD_DIR}/overlay/etc/cups/cups-files.conf"; then
+    echo "MISSING: cups-files.conf must set SystemGroup root lpadmin" >&2
+    failed=1
+  fi
+  kiosk_unit="${BUILD_DIR}/overlay/etc/systemd/system/republic-ballot-kiosk.service"
+  if ! grep -q '^User=root$' "${kiosk_unit}" || ! grep -q '^Group=root$' "${kiosk_unit}"; then
+    echo "MISSING: kiosk service must run as root so CUPS @SYSTEM local printing works" >&2
     failed=1
   fi
 
@@ -460,6 +522,32 @@ inspect_squashfs() {
     echo "live image contains the pure-Python dilithium-py signer" >&2
     rm -rf "${tmp}"
     exit 1
+  fi
+  dpkg_status="${tmp}/root/var/lib/dpkg/status"
+  if [[ -f "${dpkg_status}" ]] && grep -q '^Package: cups$' "${dpkg_status}"; then
+    cups_version="$(python3 - "${dpkg_status}" <<'PY'
+import pathlib, sys
+status = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+package = None
+version = None
+for line in status.splitlines():
+    if line.startswith("Package: "):
+        package = line.split(": ", 1)[1]
+        version = None
+    elif line.startswith("Version: ") and package == "cups":
+        version = line.split(": ", 1)[1]
+        break
+if not version:
+    raise SystemExit("cups is installed but Version is missing from dpkg status")
+print(version)
+PY
+)"
+    if ! dpkg --compare-versions "${cups_version}" ge "${CUPS_VERSION_FLOOR}"; then
+      echo "live image cups ${cups_version} is older than ${CUPS_VERSION_FLOOR}" >&2
+      rm -rf "${tmp}"
+      exit 1
+    fi
+    echo "installed cups ${cups_version} (>= ${CUPS_VERSION_FLOOR})"
   fi
   rm -rf "${tmp}"
   echo "squashfs inspection PASS"

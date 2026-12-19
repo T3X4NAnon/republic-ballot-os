@@ -5,6 +5,10 @@ Wants=local-fs.target rbo-data-mount.service
 
 [Service]
 Type=simple
+# Root is in CUPS SystemGroup (root lpadmin). Local @SYSTEM auth lets the
+# kiosk print audit tapes without an interactive password prompt.
+User=root
+Group=root
 WorkingDirectory=/opt/republic-ballot-os
 Environment=PYTHONUNBUFFERED=1
 Environment=RBO_DATA_DIR=/mnt/rbo-data

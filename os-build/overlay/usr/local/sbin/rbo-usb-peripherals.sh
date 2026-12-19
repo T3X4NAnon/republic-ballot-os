@@ -57,6 +57,24 @@ sanitize_airscan_name() {
   printf '%s' "$1" | tr -cd 'A-Za-z0-9 ._()-' | cut -c1-48
 }
 
+# Keep the IPP-USB port at the end of the queue name so two long device
+# names cannot collide after the 48-character CUPS limit.
+ipp_usb_queue_name() {
+  name="$1"
+  port="$2"
+  short="$(printf '%s' "${name}" | tr ' ' '_' | tr -c 'A-Za-z0-9._-' '_' | cut -c1-36)"
+  while [ -n "${short}" ]; do
+    case "${short}" in
+      -*|_* ) short="${short#?}" ;;
+      *) break ;;
+    esac
+  done
+  if [ -z "${short}" ]; then
+    short="usb"
+  fi
+  sanitize_queue "rbo-${short}-${port}"
+}
+
 valid_ipp_usb_port() {
   port="$1"
   case "${port}" in
@@ -197,7 +215,7 @@ register_ipp_usb() {
       if [ -z "${name}" ]; then
         name="IPP-USB-${port}"
       fi
-      queue="$(sanitize_queue "rbo-${name}-${port}")"
+      queue="$(ipp_usb_queue_name "${name}" "${port}")"
       add_ipp_queue "${queue}" "ipp://127.0.0.1:${port}/ipp/print" || true
       printf '"%s" = http://127.0.0.1:%s/eSCL, eSCL\n' "${name}" "${port}" >> "${tmp_airscan}"
       log "registered eSCL scanner ${name} on 127.0.0.1:${port}"

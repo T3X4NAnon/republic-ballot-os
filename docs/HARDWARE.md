@@ -2,10 +2,11 @@
 
 Republic Ballot OS is an air-gapped, read-only live image. Scanning and
 printing use locally attached USB devices only. The image ships open-source
-Debian Bookworm `main` drivers from the pinned snapshot
-`https://snapshot.debian.org/archive/debian/20250601T000000Z/`. It does not
-install `contrib`, `non-free`, or `non-free-firmware` packages, vendor
-driver downloads, or wireless printer firmware.
+Debian Bookworm `main` drivers from the pinned snapshots
+`https://snapshot.debian.org/archive/debian/20261219T143539Z/` and
+`https://snapshot.debian.org/archive/debian-security/20261219T173317Z/`.
+It does not install `contrib`, `non-free`, or `non-free-firmware`
+packages, vendor driver downloads, or wireless printer firmware.
 
 This note is for county clerks, precinct technicians, and auditors who need
 to know which office machines work, and how USB plug-and-play behaves with
@@ -79,15 +80,17 @@ listener, then use that token to persist a `file:` printer queue and
 overwrite files as root. Upstream later addressed the scheduler bug in
 CUPS 2.4.17.
 
-This live image is built from the pinned Bookworm snapshot
-`https://snapshot.debian.org/archive/debian/20250601T000000Z/`, which
-ships `cups` `2.4.2-3+deb12u8`. That snapshot predates the CVE.
-Debian LTS advisory `DLA-4952-1` later published Bookworm
-`cups` `2.4.2-3+deb12u10` for other CUPS issues. **`DLA-4952-1` and
-`2.4.2-3+deb12u10` do not close `CVE-2026-34990`.** Debian’s tracker
-still treats Bookworm `cups` as vulnerable to this CVE. This repository
-does not claim that `2.4.2-3+deb12u10`, or any other Bookworm CUPS
-package, remediates it.
+This live image is built from the verified 2026-12-19 pins
+`SNAPSHOT_STAMP=20261219T143539Z` and
+`SECURITY_SNAPSHOT_STAMP=20261219T173317Z`. The main `debian` snapshot
+still publishes `cups` `2.4.2-3+deb12u9`. Bookworm LTS updates come from
+`debian-security`, which publishes `cups` `2.4.2-3+deb12u11`.
+Debian LTS advisory `DLA-4952-1` set the floor at
+`cups` `2.4.2-3+deb12u10` for other CUPS issues. **`DLA-4952-1`,
+`2.4.2-3+deb12u10`, and `2.4.2-3+deb12u11` do not close
+`CVE-2026-34990`.** Debian’s tracker still treats Bookworm `cups` as
+vulnerable to this CVE. This repository does not claim that any current
+Bookworm CUPS package remediates it.
 
 Until a pinned, reviewed Bookworm update actually fixes the scheduler
 bug, Republic Ballot OS relies on defense-in-depth:
@@ -100,6 +103,10 @@ bug, Republic Ballot OS relies on defense-in-depth:
 - `FileDevice No` keeps `file:` printer URIs disabled.
 - `WebInterface No` removes the CUPS web UI from the tap-only kiosk.
 - Print and admin operations require `@SYSTEM` and localhost.
+- `republic-ballot-kiosk.service` runs as `User=root` `Group=root`.
+  `cups-files.conf` sets `SystemGroup root lpadmin`, and `cupsd.conf`
+  uses `AuthType Default` so the root kiosk can print without a password
+  prompt.
 - `rbo-usb-peripherals.sh` creates IPP queues only for
   `ipp://127.0.0.1:<port>/ipp/print` when `<port>` is an integer in
   `60000`–`65535`. It refuses `file:` URIs and any other local listener.

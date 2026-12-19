@@ -7,7 +7,8 @@ DefaultDependencies=yes
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/mount-rbo-data.sh
-RemainAfterExit=yes
+# RemainAfterExit is intentionally unset so a later USB hotplug can start
+# this unit again after a boot with no RBO_DATA stick present.
 
 [Install]
 WantedBy=multi-user.target

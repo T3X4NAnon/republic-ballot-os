@@ -1,9 +1,10 @@
 # Republic Ballot OS pinned live-image package list.
 # Network managers, SSH, Bluetooth, and wireless firmware are intentionally absent.
-# Build against snapshot.debian.org so package versions stay reproducible.
-# Every name below is Debian Bookworm main on
-# https://snapshot.debian.org/archive/debian/20250601T000000Z/ (amd64).
-# contrib, non-free, and non-free-firmware packages are not used.
+# Build against snapshot.debian.org debian + debian-security so package versions
+# stay reproducible. Bookworm LTS updates such as cups 2.4.2-3+deb12u10 and
+# later are published on debian-security, not the main debian archive.
+# Every name below is Debian Bookworm main. contrib, non-free, and
+# non-free-firmware packages are not used.
 
 # Base live system
 live-boot
