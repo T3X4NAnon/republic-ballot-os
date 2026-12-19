@@ -10,8 +10,10 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 
 - Paper ballots and the optical images derived from them
 - Cast Vote Records (CVRs) and precinct contest totals
-- The SHA3-256 hash-chained audit log
+- Ballot secrecy: the unlinkability of a published CVR from voter arrival order
+- The SHA3-256 hash-chained audit log of system and session events
 - The ML-DSA-65 precinct signing key and exported tally bundle
+- Signed `RBO_DATA` batch checkpoints used after a power loss
 - The boot image and application code that produce those records
 
 ### Adversaries
@@ -19,25 +21,32 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - An insider with physical access to the precinct scanner after polls open
 - A person who substitutes a USB stick, printer, or scanner
 - Malware introduced on removable media used to export a signed bundle
+- A local process that tries to call the kiosk API without the boot token
 - A remote attacker who can reach the machine only if the air gap fails
 - A later quantum adversary who can break classical signatures (RSA, ECDSA)
+- An observer who notes voter order and later inspects an exported CVR list
 
 ### In scope
 
-- Silent alteration of a CVR, tally, or audit-log record
+- Silent alteration of a CVR, tally, audit-log record, or batch checkpoint
 - Forgery of a precinct bundle signature
 - Accidental counting of overvotes or marginal marks
 - Injection of synthetic or simulated ballots into the precinct tally
 - Boot of a writable or networked system that can exfiltrate ballot images
-- Verification of a bundle on a separate offline workstation
+- Publication of CVRs in scan order, with timestamps or sequential scan numbers
+- Substitution of an unwitnessed signing key
+- DNS-rebinding or unauthenticated localhost calls against the kiosk API
+- Verification of a bundle or multi-part recovery directory on a separate
+  offline workstation
 
-### Out of scope for v0.1.0
+### Out of scope for v0.1.1
 
 - Ballot stuffing or chain-of-custody failures before a ballot is scanned
 - Physical coercion of election officials
 - Compromised silicon, firmware implants, or a malicious display
 - Formal certification under any particular election statute
 - Side-channel resistance of the pure-Python ML-DSA-65 reference library
+- Recovery of ballots scanned after the last completed `RBO_DATA` checkpoint
 
 ### Design responses
 
@@ -45,16 +54,33 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 | --- | --- |
 | Remote intrusion | No NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, or wireless firmware; kernel NIC and Wi-Fi modules blacklisted |
 | Persistent malware | Read-only SquashFS root; writes land in a RAM overlay and disappear at power-off |
-| Record tampering | Append-only SHA3-256 hash chains for the audit log and CVR ledger |
-| Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle |
+| Record tampering | Append-only SHA3-256 hash chain for system/session audit events; ML-DSA-65 signatures on shuffled CVR sets |
+| Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` per batch and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
+| Key substitution | Full ML-DSA-65 public-key SHA3-256 fingerprint printed on the opening zero tape, repeated on the closing tape, and shown in the kiosk status strip for witness comparison |
+| Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled batch checkpoints; reboot starts a new witnessed keypair as the next part |
+| Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; per-boot bearer token injected into the kiosk page |
+| Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and batch checkpoints |
 | Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan human adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
+| Secret-key leakage | ML-DSA-65 private key remains in RAM and is never written to disk |
 
 The pure-Python `dilithium-py` implementation is used so any auditor can install
 and read the signing path. It is not constant-time. A deploying jurisdiction
 should replace it with a validated ML-DSA-65 implementation that preserves the
 bundle format.
+
+## Election Day media SOP
+
+1. Boot from the physically locked, write-protected OS stick.
+2. Keep the machine on a UPS.
+3. Insert a dedicated writable stick, or unlock a second partition, labeled
+   `RBO_DATA`. The live image mounts only that label. Random USB storage stays
+   unmounted. The OS boot partition stays read-only.
+4. Witness the opening zero tape, including the full public-key fingerprint.
+5. If power fails, keep completed `RBO_DATA` batches as Part 1. After reboot,
+   print and witness a new zero tape and continue as Part 2.
+6. Verify every part offline and confirm the combined totals against paper.
 
 ## Air-gap verification checklist
 
@@ -65,6 +91,7 @@ the results on the opening zero tape envelope.
 
 - [ ] Machine is a commodity x86_64 PC with a wired USB scanner and USB or
       thermal printer only
+- [ ] UPS is online and sized for the precinct kit
 - [ ] Ethernet cable is unplugged
 - [ ] Wi-Fi and Bluetooth are disabled in BIOS/UEFI
 - [ ] Intel AMT / ME, AMD DASH, and any vendor remote-management console are
@@ -72,6 +99,8 @@ the results on the opening zero tape envelope.
 - [ ] Boot order is locked to the verified Republic Ballot OS media
 - [ ] USB boot from unverified media is disabled after the live image is inserted
 - [ ] Chassis is sealed or witnessed; unused ports are blocked
+- [ ] OS media is write-protected; `RBO_DATA` media is labeled and physically
+      distinct or on a dedicated partition
 
 ### Image and boot
 
@@ -80,6 +109,8 @@ the results on the opening zero tape envelope.
 - [ ] Live media is write-protected
 - [ ] Boot command line includes `boot=live toram`
 - [ ] Root filesystem is SquashFS and mounted read-only
+- [ ] If used, `RBO_DATA` is mounted read-write at `/mnt/rbo-data` and no
+      other USB storage is mounted
 
 ### Runtime
 
@@ -90,18 +121,26 @@ the results on the opening zero tape envelope.
 - [ ] `ip link` shows only `lo`, or networking tools are absent
 - [ ] NetworkManager, wpa_supplicant, sshd, and bluetoothd are not installed
 - [ ] Kiosk UI is reachable only at `http://127.0.0.1:8080`
+- [ ] Requests with a foreign `Host` header or without the kiosk bearer token
+      are rejected
 - [ ] The scan screen offers only **Scan paper ballot**; no demo or simulated scan control is present
 - [ ] A scan with no SANE USB scanner attached fails with a hardware error and records no CVR
 - [ ] Status bar SHA3-256 self-check matches the expected application digest
+- [ ] Status strip shows the full ML-DSA-65 public-key fingerprint after open
 - [ ] Opening zero tape shows every contest at zero
-- [ ] Two witnesses sign the zero tape
+- [ ] Opening zero tape prints the full public-key fingerprint
+- [ ] Two witnesses sign the zero tape and confirm the fingerprint matches the
+      kiosk status strip
 
 ### Close of polls
 
 - [ ] Closing tally tape is printed and signed by two witnesses
+- [ ] Closing tape repeats the same public-key fingerprint as the zero tape
 - [ ] Signed bundle is exported to write-once or witnessed media
 - [ ] `python -m crypto.verify_bundle precinct_bundle.json` reports PASS on a
       separate offline verifier
+- [ ] If `RBO_DATA` was used, `python -m crypto.verify_bundle /mnt/rbo-data`
+      reports per-part PASS and combined verified totals
 - [ ] Paper ballots, tapes, and the bundle are sealed together
 
 ## Vulnerability reporting

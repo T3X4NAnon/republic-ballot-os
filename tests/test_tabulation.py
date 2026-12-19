@@ -9,6 +9,9 @@ from tabulator.scanner import ScannerError
 def test_end_to_end_tabulation_and_signed_bundle(session, mock_sane_scanner):
     session.open_precinct()
     assert "Ballots cast .............. 0" in session.zero_tape
+    fingerprint = session.snapshot()["public_key_fingerprint"]
+    assert fingerprint in session.zero_tape
+    assert "ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT" in session.zero_tape
 
     for _ in range(6):
         session.scan_ballot()
@@ -29,6 +32,12 @@ def test_end_to_end_tabulation_and_signed_bundle(session, mock_sane_scanner):
     assert tally["contests"]["commissioner"]["candidates"]["commissioner-c"] == 1
     assert snapshot["has_bundle"] is True
     assert (session.work_dir / "closing_tape.txt").exists()
+    assert fingerprint in session.closing_tape
+    events = [record["event"] for record in bundle["payload"]["audit_log"]]
+    assert "ballot_scanned" not in events
+    assert events[0] == "precinct_open"
+    assert "zero_tape_printed" in events
+    assert events[-1] == "precinct_close"
 
 
 def test_scan_without_sane_hardware_fails_closed(session):
@@ -41,6 +50,8 @@ def test_scan_without_sane_hardware_fails_closed(session):
         assert "SANE" in str(exc) or "scanimage" in str(exc)
     assert raised is True
     assert session.ballots == []
+    events = [record["event"] for record in session.audit.records]
+    assert "hardware_error" in events
 
 
 def test_tampered_bundle_fails_verification(session, mock_sane_scanner):
@@ -55,7 +66,7 @@ def test_tampered_bundle_fails_verification(session, mock_sane_scanner):
     assert names["payload_sha3_256"] is False or names["ml_dsa_65_signature"] is False
 
 
-def test_tampered_cvr_breaks_chain(session, mock_sane_scanner):
+def test_tampered_cvr_fails_verification(session, mock_sane_scanner):
     session.open_precinct()
     session.scan_ballot()
     session.close_precinct()
@@ -64,7 +75,7 @@ def test_tampered_cvr_breaks_chain(session, mock_sane_scanner):
     report = verify_bundle(bundle)
     assert report["ok"] is False
     names = {check["name"]: check["ok"] for check in report["checks"]}
-    assert names["cvr_hash_chain"] is False
+    assert names["cvr_shuffled_set"] is False
     assert names["ml_dsa_65_signature"] is False
 
 

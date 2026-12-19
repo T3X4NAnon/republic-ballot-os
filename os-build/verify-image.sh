@@ -28,7 +28,7 @@ usage() {
   cat <<'EOF'
 Usage:
   verify-image.sh --policy
-  verify-image.sh --image os-build/out/republic-ballot-os-0.1.0-amd64.iso
+  verify-image.sh --image os-build/out/republic-ballot-os-0.1.1-amd64.iso
 EOF
 }
 
@@ -109,6 +109,65 @@ policy_check() {
   fi
   if grep -RInE '<input|id="osk"|keyboard-toggle|On-screen keyboard' "${ROOT}/ui"; then
     echo "FORBIDDEN: kiosk UI must be tap-only with no text inputs or on-screen keyboard" >&2
+    failed=1
+  fi
+
+  echo "==> checking v0.1.1 security and power-loss policy"
+  if grep -nE 'cp "\$\{BUILD_DIR\}/modprobe.d/no-network.conf"' "${BUILD_DIR}/build-iso.sh"; then
+    echo "FORBIDDEN: build-iso.sh must not cp no-network.conf; minbase lacks /etc/modprobe.d" >&2
+    failed=1
+  fi
+  install_d_count="$(grep -c 'install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"' "${BUILD_DIR}/build-iso.sh" || true)"
+  if [[ "${install_d_count}" -lt 2 ]]; then
+    echo "MISSING: build-iso.sh must install -D -m 0644 no-network.conf twice" >&2
+    failed=1
+  fi
+  if grep -nE 'host=.0\.0\.0\.0.|0\.0\.0\.0' "${ROOT}/ui/app.py" "${BUILD_DIR}/build-iso.sh"; then
+    echo "FORBIDDEN: kiosk must never bind 0.0.0.0" >&2
+    failed=1
+  fi
+  if ! grep -q 'host="127.0.0.1"' "${ROOT}/ui/app.py"; then
+    echo "MISSING: uvicorn must bind 127.0.0.1" >&2
+    failed=1
+  fi
+  if ! grep -q 'ALLOWED_HOST_HEADERS' "${ROOT}/ui/app.py" || ! grep -q '127.0.0.1:8080' "${ROOT}/ui/app.py" || ! grep -q 'localhost:8080' "${ROOT}/ui/app.py"; then
+    echo "MISSING: strict Host header validation for 127.0.0.1:8080 and localhost:8080" >&2
+    failed=1
+  fi
+  if grep -n 'CORSMiddleware' "${ROOT}/ui/app.py"; then
+    echo "FORBIDDEN: CORS must stay disabled" >&2
+    failed=1
+  fi
+  if ! grep -q 'secrets.token_urlsafe(32)' "${ROOT}/ui/app.py"; then
+    echo "MISSING: per-boot kiosk bearer token" >&2
+    failed=1
+  fi
+  if ! grep -q 'secrets.SystemRandom().shuffle' "${ROOT}/crypto/cvr.py"; then
+    echo "MISSING: cryptographic CVR shuffle" >&2
+    failed=1
+  fi
+  if ! grep -q 'RBO_DATA_DIR' "${ROOT}/tabulator/data_dir.py" || ! grep -q 'RBO_DATA' "${BUILD_DIR}/overlay/usr/local/sbin/mount-rbo-data.sh"; then
+    echo "MISSING: RBO_DATA Election Day data directory support" >&2
+    failed=1
+  fi
+  if ! grep -q 'batch_' "${ROOT}/tabulator/session.py" || ! grep -q 'write_fsync' "${ROOT}/tabulator/session.py"; then
+    echo "MISSING: fsync-flushed signed batch checkpoints" >&2
+    failed=1
+  fi
+  if ! grep -q 'ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT' "${ROOT}/tabulator/printer.py"; then
+    echo "MISSING: prominent public-key fingerprint on audit tapes" >&2
+    failed=1
+  fi
+  if ! grep -q 'fingerprint-pill' "${ROOT}/ui/static/index.html"; then
+    echo "MISSING: public-key fingerprint in the kiosk status strip" >&2
+    failed=1
+  fi
+  if [[ ! -f "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-data.rules" || ! -f "${BUILD_DIR}/overlay/etc/systemd/system/rbo-data-mount.service" ]]; then
+    echo "MISSING: RBO_DATA udev/systemd integration" >&2
+    failed=1
+  fi
+  if grep -RInE 'secret_key|SECRET_KEY' "${ROOT}/tabulator/session.py" | grep -E 'write|dump|export' >/dev/null; then
+    echo "FORBIDDEN: ML-DSA-65 secret key must stay in RAM" >&2
     failed=1
   fi
 

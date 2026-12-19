@@ -51,7 +51,7 @@ html, body {
   touch-action: manipulation;
 }
 
-button, .button, .theme-toggle, .size-btn, label {
+button, .button, .theme-toggle, .size-btn, label, .secondary {
   touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;
@@ -123,6 +123,13 @@ h3 { font-size: 1.15rem; }
 .pill.ok { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
 .pill.warn { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); }
 .pill.bad { border-color: var(--bad); background: var(--bad-bg); color: var(--bad); }
+
+.fingerprint-pill {
+  flex: 1 1 100%;
+  font-family: "Liberation Mono", "DejaVu Sans Mono", monospace;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
 
 .theme-toggle,
 .size-btn {
@@ -197,7 +204,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.button.secondary {
+.button.secondary,
+button.secondary {
   background: var(--secondary);
   border-color: var(--line);
   color: var(--secondary-ink);

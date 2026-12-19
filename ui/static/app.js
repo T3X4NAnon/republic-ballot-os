@@ -11,6 +11,15 @@ const TEXT_SIZE_LABELS = {
   xlarge: "Extra Large",
 };
 
+function kioskToken() {
+  const meta = document.querySelector('meta[name="rbo-kiosk-token"]');
+  return meta ? meta.getAttribute("content") || "" : "";
+}
+
+function authHeaders(extra) {
+  return Object.assign({ Authorization: "Bearer " + kioskToken() }, extra || {});
+}
+
 function currentTheme() {
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
 }
@@ -71,11 +80,13 @@ document.addEventListener("contextmenu", (event) => {
 });
 
 async function api(path, options) {
-  const response = await fetch(path, options);
+  const opts = options ? Object.assign({}, options) : {};
+  opts.headers = authHeaders(opts.headers);
+  const response = await fetch(path, opts);
   const contentType = response.headers.get("content-type") || "";
   const body = contentType.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) {
-    const detail = body && body.detail ? body.detail : response.statusText;
+    const detail = body && body.detail ? body.detail : (body && body.error ? body.error : response.statusText);
     throw new Error(detail);
   }
   return body;
@@ -84,7 +95,7 @@ async function api(path, options) {
 function setPill(id, text, kind) {
   const el = document.getElementById(id);
   el.textContent = text;
-  el.className = "pill " + kind;
+  el.className = "pill " + kind + (id === "fingerprint-pill" ? " fingerprint-pill" : "");
 }
 
 function renderStatus(payload) {
@@ -107,10 +118,19 @@ function renderStatus(payload) {
     meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
   }
   setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
+  if (session.public_key_fingerprint) {
+    setPill(
+      "fingerprint-pill",
+      "Key fingerprint: " + session.public_key_fingerprint,
+      "ok"
+    );
+  } else {
+    setPill("fingerprint-pill", "Key fingerprint: not generated", "warn");
+  }
   document.getElementById("scan-sane-btn").disabled = session.state !== "open";
   document.getElementById("close-btn").disabled = session.state !== "open";
   document.getElementById("verify-btn").disabled = !session.has_bundle;
-  document.getElementById("export-link").hidden = !session.has_bundle;
+  document.getElementById("export-btn").hidden = !session.has_bundle;
   if (session.zero_tape) {
     const tape = document.getElementById("zero-tape");
     tape.hidden = false;
@@ -146,14 +166,13 @@ function renderTally(tally) {
   document.getElementById("tally-view").innerHTML = parts.join("");
 }
 
-function renderCvr(scan) {
+async function renderCvr(scan) {
   const interpretation = scan.interpretation;
   const lines = [
     "Ballot: " + scan.ballot_id,
     "Status: " + interpretation.ballot_status,
     "Image SHA3-256: " + scan.image_sha3_256,
     "CVR hash: " + scan.cvr_hash,
-    "CVR prev: " + scan.cvr_prev_hash,
     ""
   ];
   for (const [contestId, result] of Object.entries(interpretation.contests)) {
@@ -161,7 +180,12 @@ function renderCvr(scan) {
   }
   document.getElementById("cvr-view").textContent = lines.join("\n");
   const image = document.getElementById("ballot-image");
-  image.src = scan.image_url + "?t=" + Date.now();
+  const overlay = await fetch(scan.image_url + "?t=" + Date.now(), { headers: authHeaders() });
+  if (!overlay.ok) {
+    throw new Error("could not load ballot overlay");
+  }
+  const blob = await overlay.blob();
+  image.src = URL.createObjectURL(blob);
   image.hidden = false;
   document.getElementById("ballot-caption").textContent =
     scan.ballot_id + " · " + interpretation.ballot_status +
@@ -186,7 +210,7 @@ async function scan() {
   errorBox.hidden = true;
   try {
     const result = await api("/api/scan", { method: "POST" });
-    renderCvr(result);
+    await renderCvr(result);
     await refresh();
   } catch (error) {
     errorBox.hidden = false;
@@ -200,6 +224,24 @@ document.getElementById("close-btn").addEventListener("click", async () => {
   try {
     await api("/api/close", { method: "POST" });
     await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+document.getElementById("export-btn").addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/export", { headers: authHeaders() });
+    if (!response.ok) {
+      throw new Error("could not download signed bundle");
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "precinct_bundle.json";
+    link.click();
+    URL.revokeObjectURL(url);
   } catch (error) {
     alert(error.message);
   }

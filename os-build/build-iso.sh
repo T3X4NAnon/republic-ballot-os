@@ -11,7 +11,7 @@ PACKAGES="${BUILD_DIR}/packages.list"
 ARCH="${ARCH:-amd64}"
 SUITE="${SUITE:-bookworm}"
 MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/20250601T000000Z/}"
-IMAGE_NAME="republic-ballot-os-0.1.0-${ARCH}"
+IMAGE_NAME="republic-ballot-os-0.1.1-${ARCH}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -44,7 +44,7 @@ debootstrap --variant=minbase --arch="${ARCH}" "${SUITE}" "${CHROOT}" "${MIRROR}
 
 echo "==> installing pinned package list"
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' "${PACKAGES}")
-cp "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
+install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
 mount --bind /dev "${CHROOT}/dev"
 mount --bind /proc "${CHROOT}/proc"
 mount --bind /sys "${CHROOT}/sys"
@@ -64,7 +64,7 @@ cp -a "${ROOT}/crypto" "${ROOT}/tabulator" "${ROOT}/ui" \
   "${CHROOT}/opt/republic-ballot-os/"
 cp -a "${ROOT}/demo/sample_election.json" "${CHROOT}/opt/republic-ballot-os/demo/"
 cp -a "${BUILD_DIR}/overlay/." "${CHROOT}/"
-cp "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
+install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
 
 echo "==> confirming test and ballot-generator helpers are excluded"
 for forbidden in \
@@ -95,7 +95,9 @@ chroot "${CHROOT}" apt-get autoremove -y >/dev/null 2>&1 || true
 # Disable network daemons and enable the local kiosk.
 chroot "${CHROOT}" systemctl disable systemd-networkd.service systemd-networkd.socket \
   systemd-resolved.service networking.service >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable rbo-data-mount.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable republic-ballot-kiosk.service >/dev/null 2>&1 || true
+chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
 
 # Install Python dependencies into an image-local virtualenv.
 chroot "${CHROOT}" python3 -m venv /opt/republic-ballot-os/.venv
@@ -103,8 +105,10 @@ chroot "${CHROOT}" /opt/republic-ballot-os/.venv/bin/pip install --no-cache-dir 
   -r /opt/republic-ballot-os/requirements.txt
 
 # Read-only live root: overlayfs in RAM is provided by live-boot.
+# Election Day data, when present, is mounted only from LABEL=RBO_DATA.
 cat > "${CHROOT}/etc/fstab" <<'EOF'
 # Live root is mounted read-only by live-boot; writes land in RAM overlay.
+# Do not automount unlabeled USB storage. RBO_DATA is mounted by mount-rbo-data.sh.
 EOF
 
 # Autologin kiosk session.
@@ -153,7 +157,7 @@ mksquashfs "${CHROOT}" "${WORK_DIR}/iso/live/filesystem.squashfs" \
 cat > "${WORK_DIR}/iso/boot/grub/grub.cfg" <<EOF
 set timeout=0
 set default=0
-menuentry "Republic Ballot OS 0.1.0" {
+menuentry "Republic Ballot OS 0.1.1" {
   linux /live/vmlinuz boot=live toram components nomodeset ipv6.disable=1 net.ifnames=0
   initrd /live/initrd.img
 }
@@ -163,13 +167,13 @@ echo "==> assembling ISO"
 xorriso -as mkisofs \
   -iso-level 3 \
   -full-iso9660-filenames \
-  -volid "RBO_0_1_0" \
+  -volid "RBO_0_1_1" \
   -eltorito-boot boot/grub/i386-pc/eltorito.img \
   -no-emul-boot -boot-load-size 4 -boot-info-table \
   -output "${OUT_DIR}/${IMAGE_NAME}.iso" \
   "${WORK_DIR}/iso" || {
     # Fallback ISO if GRUB El Torito files are not staged in this environment.
-    xorriso -as mkisofs -iso-level 3 -volid "RBO_0_1_0" \
+    xorriso -as mkisofs -iso-level 3 -volid "RBO_0_1_1" \
       -output "${OUT_DIR}/${IMAGE_NAME}.iso" "${WORK_DIR}/iso"
   }
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Mount Election Day RBO_DATA volume when present
+After=local-fs.target
+Before=republic-ballot-kiosk.service
+DefaultDependencies=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mount-rbo-data.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

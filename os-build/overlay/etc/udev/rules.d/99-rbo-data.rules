@@ -1,0 +1,6 @@
+# Republic Ballot OS — Election Day data volume only.
+# Mount LABEL=RBO_DATA read-write. Do not automount any other USB storage.
+# The live OS boot media remains read-only.
+
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_LABEL}=="RBO_DATA", RUN+="/usr/local/sbin/mount-rbo-data.sh"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_LABEL}!="RBO_DATA", ENV{UDISKS_IGNORE}="1"
