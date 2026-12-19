@@ -24,6 +24,13 @@ FORBIDDEN_PACKAGES=(
   firmware-realtek
   firmware-brcm80211
   modemmanager
+  cups-browsed
+  avahi-daemon
+  avahi-utils
+  libnss-mdns
+  hplip
+  wget
+  hannah-foo2zjs
 )
 
 usage() {
@@ -47,7 +54,15 @@ policy_check() {
   echo "==> checking required offline packages"
   for pkg in sane-utils libsane1 cups ipp-usb live-boot python3 \
     xserver-xorg xserver-xorg-input-libinput xserver-xorg-input-evdev \
-    x11-xserver-utils unclutter; do
+    x11-xserver-utils unclutter \
+    sane-airscan libsane-hpaio cups-filters openprinting-ppds \
+    foomatic-db-compressed-ppds printer-driver-gutenprint \
+    printer-driver-hpcups printer-driver-postscript-hp \
+    printer-driver-brlaser printer-driver-splix printer-driver-pxljr \
+    printer-driver-foo2zjs printer-driver-escpr printer-driver-c2esp \
+    printer-driver-m2300w printer-driver-min12xxw printer-driver-pnm2ppa \
+    printer-driver-ptouch printer-driver-sag-gdi printer-driver-fujixerox \
+    printer-driver-oki; do
     if ! grep -Eiq "^${pkg}$" "${PACKAGES}"; then
       echo "MISSING required package: ${pkg}" >&2
       failed=1
@@ -266,6 +281,146 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking offline scanner and printer air-gap policy"
+  if ! grep -q 'systemctl mask avahi-daemon.service' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must mask avahi-daemon.service" >&2
+    failed=1
+  fi
+  if ! grep -q 'cups-browsed.service' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must mask or disable cups-browsed.service" >&2
+    failed=1
+  fi
+  if ! grep -q 'apt-get purge -y cups-browsed' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must purge cups-browsed when it is not hard-required" >&2
+    failed=1
+  fi
+  for unit in avahi-daemon.service avahi-daemon.socket cups-browsed.service \
+    saned.socket saned.service; do
+    target="${BUILD_DIR}/overlay/etc/systemd/system/${unit}"
+    if [[ ! -L "${target}" || "$(readlink "${target}")" != "/dev/null" ]]; then
+      echo "MISSING: overlay must mask ${unit} to /dev/null" >&2
+      failed=1
+    fi
+  done
+  if ! grep -q '^Listen 127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+    || ! grep -q '^Listen /run/cups/cups.sock$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+    || ! grep -q '^Browsing Off$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "MISSING: cupsd.conf must Listen 127.0.0.1:631 and /run/cups/cups.sock with Browsing Off" >&2
+    failed=1
+  fi
+  if grep -E '^Listen ' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+    | grep -Ev '^Listen (127\.0\.0\.1:631|/run/cups/cups\.sock)$'; then
+    echo "FORBIDDEN: cupsd.conf must not listen on any address other than 127.0.0.1:631 and /run/cups/cups.sock" >&2
+    failed=1
+  fi
+  if ! grep -q '^WebInterface No$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "MISSING: cupsd.conf must set WebInterface No" >&2
+    failed=1
+  fi
+  if ! grep -q '^FileDevice No$' "${BUILD_DIR}/overlay/etc/cups/cups-files.conf"; then
+    echo "MISSING: cups-files.conf must set FileDevice No" >&2
+    failed=1
+  fi
+  if ! grep -q '^ListenStream=$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
+    || ! grep -q '^ListenStream=127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
+    || ! grep -q '^ListenStream=/run/cups/cups.sock$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf"; then
+    echo "MISSING: cups.socket drop-in must reset ListenStream= and bind 127.0.0.1:631 plus the Unix socket" >&2
+    failed=1
+  fi
+  if grep -Eq 'Port[[:space:]]+631|0\.0\.0\.0|Listen localhost' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "FORBIDDEN: cupsd.conf must not listen on a non-local address or the hostname localhost" >&2
+    failed=1
+  fi
+  if ! grep -q 'dns-sd = disable' "${BUILD_DIR}/overlay/etc/ipp-usb/ipp-usb.conf" \
+    || ! grep -q 'interface = loopback' "${BUILD_DIR}/overlay/etc/ipp-usb/ipp-usb.conf"; then
+    echo "MISSING: ipp-usb.conf must disable DNS-SD and bind loopback" >&2
+    failed=1
+  fi
+  if ! grep -q 'discovery = disable' "${BUILD_DIR}/overlay/etc/sane.d/airscan.conf" \
+    || ! grep -q 'ws-discovery = off' "${BUILD_DIR}/overlay/etc/sane.d/airscan.conf"; then
+    echo "MISSING: airscan.conf must disable DNS-SD and WS-Discovery" >&2
+    failed=1
+  fi
+  if [[ ! -x "${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-peripherals.sh" ]]; then
+    echo "MISSING: rbo-usb-peripherals.sh localhost USB helper" >&2
+    failed=1
+  fi
+  if grep -RInE 'avahi-browse|cups-browsed|0\.0\.0\.0' \
+    "${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-peripherals.sh"; then
+    echo "FORBIDDEN: USB helper must not browse the network" >&2
+    failed=1
+  fi
+  helper="${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-peripherals.sh"
+  for token in \
+    'flock -w 30' \
+    '/run/rbo-usb-peripherals.lock' \
+    'sanitize_airscan_name' \
+    'valid_ipp_usb_port' \
+    '60000' \
+    '65535' \
+    'chmod 0644' \
+    'trap cleanup EXIT' \
+    'valid_local_usb_uri' \
+    'valid_local_ipp_uri' \
+    'ipp_usb_queue_name' \
+    'ipp://127.0.0.1:'; do
+    if ! grep -Fq -- "${token}" "${helper}"; then
+      echo "MISSING: USB helper hardening token: ${token}" >&2
+      failed=1
+    fi
+  done
+  if grep -q '070104' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-usb-peripherals.rules"; then
+    echo "FORBIDDEN: redundant IPP-USB udev match *:070104:* must be removed" >&2
+    failed=1
+  fi
+  if ! grep -q 'timeout=SCAN_TIMEOUT' "${ROOT}/tabulator/scanner.py" \
+    || ! grep -q -- '--device-name=' "${ROOT}/tabulator/scanner.py"; then
+    echo "MISSING: scanner.py must use option-safe scanimage arguments and a timeout" >&2
+    failed=1
+  fi
+  if ! grep -q 'timeout=PRINT_TIMEOUT' "${ROOT}/tabulator/printer.py" \
+    || ! grep -q '"--"' "${ROOT}/tabulator/printer.py"; then
+    echo "MISSING: printer.py must pass -- before the receipt path and use a timeout" >&2
+    failed=1
+  fi
+  if [[ ! -f "${ROOT}/docs/HARDWARE.md" ]]; then
+    echo "MISSING: docs/HARDWARE.md scanner and printer support notes" >&2
+    failed=1
+  fi
+  if ! grep -q 'CVE-2026-34990' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q 'DLA-4952-1' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q 'do not close' "${ROOT}/docs/HARDWARE.md"; then
+    echo "MISSING: HARDWARE.md must document that CVE-2026-34990 is not closed by DLA-4952-1" >&2
+    failed=1
+  fi
+  if grep -Eiq 'DLA-4952-1.*(closes|fixes|resolved)|2\.4\.2-3\+deb12u10.*(closes|fixes|resolved)' "${ROOT}/docs/HARDWARE.md"; then
+    echo "FORBIDDEN: HARDWARE.md must not claim DLA-4952-1 or deb12u10 closes CVE-2026-34990" >&2
+    failed=1
+  fi
+  if grep -q '20250601T000000Z' "${ROOT}/docs/HARDWARE.md"; then
+    echo "FORBIDDEN: HARDWARE.md must not hardcode the retired 20250601T000000Z snapshot" >&2
+    failed=1
+  fi
+  if ! grep -q '20261219T143539Z' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q '20261219T173317Z' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q '2.4.2-3+deb12u11' "${ROOT}/docs/HARDWARE.md"; then
+    echo "MISSING: HARDWARE.md must cite the verified 2026-12-19 snapshot pins and cups 2.4.2-3+deb12u11" >&2
+    failed=1
+  fi
+  if ! grep -q 'AuthType Default' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "MISSING: cupsd.conf must set AuthType Default on authenticated Limit blocks" >&2
+    failed=1
+  fi
+  if ! grep -q '^SystemGroup root lpadmin$' "${BUILD_DIR}/overlay/etc/cups/cups-files.conf"; then
+    echo "MISSING: cups-files.conf must set SystemGroup root lpadmin" >&2
+    failed=1
+  fi
+  kiosk_unit="${BUILD_DIR}/overlay/etc/systemd/system/republic-ballot-kiosk.service"
+  if ! grep -q '^User=root$' "${kiosk_unit}" || ! grep -q '^Group=root$' "${kiosk_unit}"; then
+    echo "MISSING: kiosk service must run as root so CUPS @SYSTEM local printing works" >&2
+    failed=1
+  fi
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1
@@ -310,13 +465,30 @@ inspect_squashfs() {
   local tmp
   tmp="$(mktemp -d)"
   unsquashfs -d "${tmp}/root" "${squashfs}" >/dev/null
-  for pkg in network-manager wpasupplicant openssh-server bluez; do
+  for pkg in network-manager wpasupplicant openssh-server bluez cups-browsed; do
     if [[ -e "${tmp}/root/usr/sbin/${pkg}" || -e "${tmp}/root/usr/bin/${pkg}" ]]; then
       echo "forbidden binary present in image: ${pkg}" >&2
       rm -rf "${tmp}"
       exit 1
     fi
   done
+  if [[ -e "${tmp}/root/usr/sbin/avahi-daemon" ]]; then
+    if [[ ! -L "${tmp}/root/etc/systemd/system/avahi-daemon.service" ]] \
+      || [[ "$(readlink "${tmp}/root/etc/systemd/system/avahi-daemon.service")" != "/dev/null" ]]; then
+      echo "avahi-daemon is present and not masked" >&2
+      rm -rf "${tmp}"
+      exit 1
+    fi
+  fi
+  if [[ -f "${tmp}/root/etc/cups/cupsd.conf" ]]; then
+    if ! grep -q '^Listen 127.0.0.1:631$' "${tmp}/root/etc/cups/cupsd.conf" \
+      || ! grep -q '^Listen /run/cups/cups.sock$' "${tmp}/root/etc/cups/cupsd.conf" \
+      || ! grep -q '^Browsing Off$' "${tmp}/root/etc/cups/cupsd.conf"; then
+      echo "image CUPS is not locked to 127.0.0.1:631 and /run/cups/cups.sock with browsing disabled" >&2
+      rm -rf "${tmp}"
+      exit 1
+    fi
+  fi
   if [[ ! -f "${tmp}/root/etc/modprobe.d/no-network.conf" ]]; then
     echo "image is missing /etc/modprobe.d/no-network.conf" >&2
     rm -rf "${tmp}"

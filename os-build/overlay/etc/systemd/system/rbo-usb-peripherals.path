@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch IPP-USB device state for local scanner and printer setup
+
+[Path]
+PathChanged=/var/ipp-usb/dev
+PathExists=/var/ipp-usb/dev
+MakeDirectory=yes
+
+[Install]
+WantedBy=multi-user.target

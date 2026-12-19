@@ -46,9 +46,9 @@ flowchart LR
 | Role | Reference hardware |
 | --- | --- |
 | Tabulator PC | Commodity x86_64 desktop or mini-PC, preferably assembled in the United States, 4 GB RAM minimum, USB 3 ports |
-| Scanner | USB SANE-compatible flatbed **or** high-speed duplex ADF sheet-fed scanner |
+| Scanner | USB SANE-compatible flatbed **or** high-speed duplex ADF sheet-fed scanner, including HP `hpaio` multifunction units and driverless USB eSCL devices exposed by `ipp-usb` |
 | Display | USB or HDMI touchscreen kiosk panel, or a conventional monitor with a mouse |
-| Printer | CUPS-supported laser printer or USB/serial thermal receipt printer |
+| Printer | USB CUPS printer from a county or state office fleet: IPP Everywhere, HP, Brother, Ricoh, Kyocera, Konica Minolta, Xerox, Lexmark, Canon, Epson, Samsung, OKI, and similar open-source Bookworm `main` drivers |
 | Power | UPS sized for the PC, scanner, display, and printer |
 | OS media | Write-protected USB stick for the live ISO |
 | Election Day data | Optional second USB stick, or second partition, labeled `RBO_DATA` |
@@ -58,6 +58,14 @@ flowchart LR
 The live image omits NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, and
 wireless firmware. Kernel network modules are blacklisted in
 `os-build/modprobe.d/no-network.conf`.
+
+Plug a USB scanner or printer in after boot. Native SANE and CUPS USB
+backends enumerate classic devices directly. Modern IPP-over-USB
+multifunction machines are bridged by `ipp-usb` onto `127.0.0.1`, and
+`rbo-usb-peripherals.sh` registers a local CUPS queue plus a localhost
+eSCL URL for `sane-airscan`. mDNS, WS-Discovery, CUPS browsing, and
+`saned` stay disabled, so plug-and-play never leaves the machine. The
+full family list is in [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ## Touchscreen kiosk
 
@@ -82,6 +90,7 @@ crypto/          ML-DSA-65 signing, SHA3-256 audit log, shuffled CVRs, offline v
 tabulator/       Ballot spec, OMR, scanner, printer, precinct session, RBO_DATA helper
 ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS, light theme by default)
 os-build/        Reproducible Debian minbase live-ISO pipeline and RBO_DATA mount notes
+docs/            Hardware, scanner, and printer notes for clerks and auditors
 demo/            Non-partisan sample election definition
 tests/           pytest suite and printable test-ballot generator
 ```
@@ -117,6 +126,8 @@ open `http://127.0.0.1:8080/` can read the token from the page. See
    ML-DSA-65 SHA3-256 fingerprint on the tape with the kiosk status strip.
 3. Attach a SANE USB scanner and tap **Scan paper ballot**. If no scanner is
    present, the kiosk reports a hardware error and records no ballot.
+   Driverless USB eSCL scanners appear after `ipp-usb` publishes a localhost
+   endpoint; see [docs/HARDWARE.md](docs/HARDWARE.md).
 4. Inspect the OMR overlay.
 5. Close the precinct, download the signed bundle, and tap **Verify bundle**.
 

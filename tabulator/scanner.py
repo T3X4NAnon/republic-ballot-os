@@ -13,9 +13,18 @@ from typing import Any
 
 from PIL import Image
 
+SCAN_LIST_TIMEOUT = 15
+SCAN_TIMEOUT = 120
+
 
 class ScannerError(RuntimeError):
     """Raised when a physical scan cannot be completed."""
+
+
+def _reject_option_like(value: str, label: str) -> str:
+    if not value or value.startswith("-"):
+        raise ScannerError(f"refusing unsafe {label}")
+    return value
 
 
 class SaneScanner:
@@ -32,12 +41,16 @@ class SaneScanner:
     def list_devices(self) -> list[str]:
         if not self.available():
             return []
-        result = subprocess.run(
-            ["scanimage", "-L"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        try:
+            result = subprocess.run(
+                ["scanimage", "-L"],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=SCAN_LIST_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ScannerError("scanimage -L timed out") from exc
         devices = []
         for line in result.stdout.splitlines():
             if line.startswith("device `"):
@@ -59,15 +72,24 @@ class SaneScanner:
             f"--resolution={self.resolution}",
             "--mode=Gray",
         ]
-        device = self.device or devices[0]
-        command.extend(["--device-name", device])
+        device = _reject_option_like(self.device or devices[0], "scanner device name")
+        command.append(f"--device-name={device}")
         if source:
-            command.extend(["--source", source])
+            command.append(f"--source={_reject_option_like(source, 'scanner source')}")
 
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("wb") as handle:
-            result = subprocess.run(command, check=False, stdout=handle, stderr=subprocess.PIPE)
+            try:
+                result = subprocess.run(
+                    command,
+                    check=False,
+                    stdout=handle,
+                    stderr=subprocess.PIPE,
+                    timeout=SCAN_TIMEOUT,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ScannerError("scanimage timed out") from exc
         if result.returncode != 0 or not path.exists() or path.stat().st_size == 0:
             raise ScannerError(result.stderr.decode("utf-8", errors="replace") or "scanimage failed")
         with Image.open(path) as image:
@@ -84,6 +106,9 @@ class SaneScanner:
 
 def detect_scanner_mode() -> str:
     scanner = SaneScanner()
-    if scanner.available() and scanner.list_devices():
-        return "sane"
+    try:
+        if scanner.available() and scanner.list_devices():
+            return "sane"
+    except ScannerError:
+        return "unavailable"
     return "unavailable"

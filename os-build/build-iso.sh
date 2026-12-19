@@ -142,6 +142,12 @@ fi
 chroot "${CHROOT}" apt-get purge -y network-manager wpasupplicant openssh-server \
   openssh-client bluetooth bluez wireless-tools iw firmware-iwlwifi \
   firmware-atheros firmware-realtek firmware-brcm80211 >/dev/null 2>&1 || true
+# cups-browsed is only a Recommends of cups-daemon. Purge it if anything pulled
+# it in. avahi-daemon is a hard Depends of ipp-usb, so it stays installed and
+# is masked below. wget is a Recommends of printer-driver-foo2zjs and a Depends
+# of full hplip; neither belongs on the air-gapped live image.
+chroot "${CHROOT}" apt-get purge -y cups-browsed avahi-utils libnss-mdns \
+  avahi-autoipd wget >/dev/null 2>&1 || true
 # Compilers and native build tools must not remain in the live image.
 chroot "${CHROOT}" apt-get purge -y gcc g++ cpp make cmake binutils \
   build-essential >/dev/null 2>&1 || true
@@ -159,9 +165,48 @@ fi
 # Disable network daemons and enable the local kiosk.
 chroot "${CHROOT}" systemctl disable systemd-networkd.service systemd-networkd.socket \
   systemd-resolved.service networking.service >/dev/null 2>&1 || true
+# Zero mDNS / printer-browsing / SANE network listeners. ipp-usb Depends on
+# avahi-daemon, so the package remains installed and the units are masked.
+chroot "${CHROOT}" systemctl mask avahi-daemon.service avahi-daemon.socket \
+  cups-browsed.service saned.service saned.socket saned@.service >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl disable avahi-daemon.service avahi-daemon.socket \
+  cups-browsed.service saned.service saned.socket >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable cups.service cups.socket >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-data-mount.service >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable rbo-usb-peripherals.path >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable republic-ballot-kiosk.service >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
+chmod 755 "${CHROOT}/usr/local/sbin/rbo-usb-peripherals.sh" >/dev/null 2>&1 || true
+
+if [[ -e "${CHROOT}/usr/sbin/cups-browsed" ]]; then
+  echo "live image must not contain cups-browsed" >&2
+  exit 1
+fi
+if [[ ! -L "${CHROOT}/etc/systemd/system/avahi-daemon.service" ]] \
+  || [[ "$(readlink "${CHROOT}/etc/systemd/system/avahi-daemon.service")" != "/dev/null" ]]; then
+  echo "live image must mask avahi-daemon.service" >&2
+  exit 1
+fi
+if ! grep -q '^Listen 127.0.0.1:631$' "${CHROOT}/etc/cups/cupsd.conf" \
+  || ! grep -q '^Listen /run/cups/cups.sock$' "${CHROOT}/etc/cups/cupsd.conf" \
+  || ! grep -q '^Browsing Off$' "${CHROOT}/etc/cups/cupsd.conf"; then
+  echo "CUPS must listen on 127.0.0.1:631 and /run/cups/cups.sock with browsing disabled" >&2
+  exit 1
+fi
+if grep -Eq '^Listen ' "${CHROOT}/etc/cups/cupsd.conf" \
+  && grep -E '^Listen ' "${CHROOT}/etc/cups/cupsd.conf" | grep -Ev '^Listen (127\.0\.0\.1:631|/run/cups/cups\.sock)$'; then
+  echo "CUPS must not listen on any address other than 127.0.0.1:631 and /run/cups/cups.sock" >&2
+  exit 1
+fi
+if ! grep -q '^FileDevice No$' "${CHROOT}/etc/cups/cups-files.conf"; then
+  echo "CUPS must keep FileDevice No" >&2
+  exit 1
+fi
+if ! grep -q 'dns-sd = disable' "${CHROOT}/etc/ipp-usb/ipp-usb.conf" \
+  || ! grep -q 'interface = loopback' "${CHROOT}/etc/ipp-usb/ipp-usb.conf"; then
+  echo "ipp-usb must stay on loopback with DNS-SD disabled" >&2
+  exit 1
+fi
 
 # Install Python dependencies into an image-local virtualenv.
 chroot "${CHROOT}" python3 -m venv /opt/republic-ballot-os/.venv
