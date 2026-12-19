@@ -3,6 +3,13 @@ const state = {
 };
 
 const THEME_KEY = "rbo-kiosk-theme";
+const TEXT_SIZE_KEY = "rbo-kiosk-text-size";
+const TEXT_SIZES = ["normal", "large", "xlarge"];
+const TEXT_SIZE_LABELS = {
+  normal: "Normal",
+  large: "Large",
+  xlarge: "Extra Large",
+};
 
 function currentTheme() {
   return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
@@ -26,6 +33,38 @@ applyTheme(currentTheme());
 document.getElementById("theme-toggle").addEventListener("click", () => {
   applyTheme(currentTheme() === "light" ? "dark" : "light");
 });
+
+function currentTextSize() {
+  const size = document.documentElement.getAttribute("data-text-size");
+  return TEXT_SIZES.includes(size) ? size : "normal";
+}
+
+function applyTextSize(size) {
+  const next = TEXT_SIZES.includes(size) ? size : "normal";
+  document.documentElement.setAttribute("data-text-size", next);
+  const label = document.getElementById("text-size-label");
+  if (label) {
+    label.textContent = TEXT_SIZE_LABELS[next];
+  }
+  const smaller = document.getElementById("text-smaller");
+  const larger = document.getElementById("text-larger");
+  if (smaller) smaller.disabled = next === "normal";
+  if (larger) larger.disabled = next === "xlarge";
+  try {
+    localStorage.setItem(TEXT_SIZE_KEY, next);
+  } catch (error) {}
+}
+
+function shiftTextSize(step) {
+  const index = TEXT_SIZES.indexOf(currentTextSize());
+  const next = TEXT_SIZES[Math.min(TEXT_SIZES.length - 1, Math.max(0, index + step))];
+  applyTextSize(next);
+}
+
+applyTextSize(currentTextSize());
+
+document.getElementById("text-smaller").addEventListener("click", () => shiftTextSize(-1));
+document.getElementById("text-larger").addEventListener("click", () => shiftTextSize(1));
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -90,10 +129,10 @@ function renderTally(tally) {
     parts.push("<h3>" + contest.title + "</h3><table><thead><tr><th>Choice</th><th>Votes</th></tr></thead><tbody>");
     for (const [candidateId, count] of Object.entries(contest.candidates)) {
       const label = (contest.candidate_names && contest.candidate_names[candidateId]) || candidateId;
-      parts.push("<tr><td>" + label + "</td><td>" + count + "</td></tr>");
+      parts.push("<tr><td class=\"candidate-name\">" + label + "</td><td class=\"vote-count\">" + count + "</td></tr>");
     }
-    parts.push("<tr><td>Undervotes</td><td>" + contest.undervotes + "</td></tr>");
-    parts.push("<tr><td>Overvotes</td><td>" + contest.overvotes + "</td></tr>");
+    parts.push("<tr><td>Undervotes</td><td class=\"vote-count\">" + contest.undervotes + "</td></tr>");
+    parts.push("<tr><td>Overvotes</td><td class=\"vote-count\">" + contest.overvotes + "</td></tr>");
     parts.push("</tbody></table>");
   }
   document.getElementById("tally-view").innerHTML = parts.join("");

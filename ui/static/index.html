@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-text-size="normal">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,6 +13,12 @@
         theme = localStorage.getItem("rbo-kiosk-theme") === "dark" ? "dark" : "light";
       } catch (error) {}
       document.documentElement.setAttribute("data-theme", theme);
+      var size = "normal";
+      try {
+        var storedSize = localStorage.getItem("rbo-kiosk-text-size");
+        if (storedSize === "large" || storedSize === "xlarge") size = storedSize;
+      } catch (error) {}
+      document.documentElement.setAttribute("data-text-size", size);
     })();
   </script>
 </head>
@@ -27,6 +33,11 @@
       <div id="airgap-pill" class="pill">Air-gap: checking…</div>
       <div id="session-pill" class="pill">Precinct: closed</div>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">Light / Dark</button>
+      <div class="size-control" role="group" aria-label="Text size">
+        <button id="text-smaller" class="size-btn" type="button" aria-label="Decrease text size">A-</button>
+        <span id="text-size-label" class="size-label">Normal</span>
+        <button id="text-larger" class="size-btn" type="button" aria-label="Increase text size">A+</button>
+      </div>
     </div>
   </header>
 

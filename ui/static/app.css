@@ -47,15 +47,25 @@
 
 * { box-sizing: border-box; }
 
+html {
+  font-size: 22px;
+}
+
+html[data-text-size="large"] { font-size: 26px; }
+html[data-text-size="xlarge"] { font-size: 30px; }
+
 html, body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font: 20px/1.5 "Liberation Sans", "DejaVu Sans", sans-serif;
+}
+
+body {
+  font: 1rem/1.5 "Liberation Sans", "DejaVu Sans", sans-serif;
 }
 
 .topbar, main, footer {
-  width: min(1180px, calc(100% - 32px));
+  width: min(1280px, calc(100% - 32px));
   margin: 0 auto;
 }
 
@@ -72,14 +82,14 @@ html, body {
   color: var(--navy);
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  font-size: 14px;
+  font-size: 0.82rem;
   font-weight: 700;
 }
 
 h1, h2, h3 { margin: 0 0 12px; color: var(--ink); }
-h1 { font-size: 36px; }
-h2 { font-size: 26px; }
-h3 { font-size: 22px; }
+h1 { font-size: 1.7rem; line-height: 1.2; }
+h2 { font-size: 1.3rem; }
+h3 { font-size: 1.15rem; }
 
 .status-cluster {
   display: flex;
@@ -92,23 +102,41 @@ h3 { font-size: 22px; }
 .pill {
   border: 2px solid var(--line);
   padding: 10px 12px;
-  font-size: 15px;
+  font-size: 0.82rem;
   font-weight: 700;
   background: var(--pill);
   color: var(--ink);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .pill.ok { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
 .pill.warn { border-color: var(--warn); background: var(--warn-bg); color: var(--warn); }
 .pill.bad { border-color: var(--bad); background: var(--bad-bg); color: var(--bad); }
 
-.theme-toggle {
+.theme-toggle,
+.size-btn {
   background: var(--secondary);
   color: var(--secondary-ink);
   border: 2px solid var(--line);
-  min-height: 44px;
+  min-height: 48px;
+  min-width: 48px;
   padding: 8px 14px;
-  font-size: 16px;
+  font-size: 0.86rem;
+}
+
+.size-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.size-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 7.5rem;
+  text-align: center;
 }
 
 .panel {
@@ -118,7 +146,7 @@ h3 { font-size: 22px; }
   padding: 24px;
 }
 
-p { color: var(--muted); }
+p, figcaption, label { color: var(--muted); font-size: 1rem; }
 
 button, .button {
   appearance: none;
@@ -127,14 +155,14 @@ button, .button {
   color: var(--navy-ink);
   font: inherit;
   font-weight: 700;
-  min-height: 52px;
+  min-height: 56px;
   padding: 12px 20px;
   cursor: pointer;
   text-decoration: none;
   display: inline-block;
 }
 
-button:focus-visible, .button:focus-visible, .theme-toggle:focus-visible {
+button:focus-visible, .button:focus-visible, .theme-toggle:focus-visible, .size-btn:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
@@ -164,6 +192,7 @@ button:disabled {
   padding: 12px 14px;
   background: var(--bad-bg);
   font-weight: 700;
+  font-size: 1rem;
 }
 
 .scan-grid {
@@ -182,10 +211,17 @@ img {
   background: var(--tape);
   color: var(--ink);
   border: 2px solid var(--line);
-  padding: 14px;
+  padding: 16px;
   overflow: auto;
   white-space: pre-wrap;
-  font: 16px/1.45 "Liberation Mono", "DejaVu Sans Mono", monospace;
+  overflow-wrap: anywhere;
+  font: 0.95rem/1.5 "Liberation Mono", "DejaVu Sans Mono", monospace;
+}
+
+.tally {
+  font-family: "Liberation Sans", "DejaVu Sans", sans-serif;
+  font-size: 1.05rem;
+  white-space: normal;
 }
 
 .tally table {
@@ -195,15 +231,28 @@ img {
 
 .tally th, .tally td {
   text-align: left;
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--line);
   color: var(--ink);
+  font-size: 1.05rem;
+}
+
+.tally .candidate-name {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.tally .vote-count {
+  font-size: 1.2rem;
+  font-weight: 800;
+  text-align: right;
+  width: 6rem;
 }
 
 footer {
   color: var(--muted);
   padding: 12px 0 32px;
-  font-size: 16px;
+  font-size: 0.9rem;
 }
 
 @media (max-width: 860px) {

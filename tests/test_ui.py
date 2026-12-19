@@ -22,6 +22,11 @@ def test_index_and_static_assets_are_offline():
     assert "hidden" in home.text
     assert 'data-theme="light"' in home.text
     assert "Light / Dark" in home.text
+    assert 'id="text-smaller"' in home.text
+    assert 'id="text-larger"' in home.text
+    assert "A-" in home.text
+    assert "A+" in home.text
+    assert 'data-text-size="normal"' in home.text
     css = client.get("/static/app.css")
     js = client.get("/static/app.js")
     assert css.status_code == 200
@@ -31,6 +36,9 @@ def test_index_and_static_assets_are_offline():
     assert "--panel: #ffffff;" in css.text
     assert "--ink: #0f172a;" in css.text
     assert "rbo-kiosk-theme" in js.text
+    assert "rbo-kiosk-text-size" in js.text
+    assert "font-size: 22px;" in css.text
+    assert ".vote-count" in css.text
     assert "http://" not in css.text
     assert "https://" not in js.text
     assert "demo" not in js.text.lower()
