@@ -1,4 +1,4 @@
-"""fsync-flushed writes for Election Day batch checkpoints."""
+"""fsync-flushed writes for Election Day RBO_DATA records."""
 
 from __future__ import annotations
 
@@ -7,7 +7,12 @@ from pathlib import Path
 
 
 def write_fsync(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path:
-    """Write ``text`` to ``path``, fsync the file, then fsync the directory."""
+    """Write ``text`` to ``path``, fsync the file, then fsync the directory.
+
+    The sequence is ``tmp`` -> ``flush`` -> ``fsync`` -> ``os.replace`` ->
+    directory ``fsync``, so a crash leaves either the previous complete file
+    or the new complete file.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
@@ -16,9 +21,23 @@ def write_fsync(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, target)
-    dir_fd = os.open(str(target.parent), os.O_RDONLY)
+    _fsync_directory(target.parent)
+    return target
+
+
+def unlink_fsync(path: str | Path) -> None:
+    """Remove ``path`` if it exists and fsync the parent directory."""
+    target = Path(path)
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        return
+    _fsync_directory(target.parent)
+
+
+def _fsync_directory(directory: Path) -> None:
+    dir_fd = os.open(str(directory), os.O_RDONLY)
     try:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
-    return target

@@ -96,7 +96,7 @@ if command -v findmnt >/dev/null 2>&1; then
 fi
 
 chmod 755 "${MOUNTPOINT}"
-# Stamp so the kiosk writes checkpoints only after a real RBO_DATA mount.
+# Stamp so the kiosk writes durable state only after a real RBO_DATA mount.
 # Create the stamp as a regular file; refuse to follow a pre-existing symlink.
 if [ -L "${MOUNTPOINT}/.rbo_data" ]; then
   refuse "refusing symlink stamp ${MOUNTPOINT}/.rbo_data"

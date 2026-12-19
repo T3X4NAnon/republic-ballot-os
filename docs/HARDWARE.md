@@ -148,7 +148,7 @@ driver, or a network share is outside this image.
 
 ## Printer families
 
-CUPS prints opening, batch, and closing audit tapes. The live image keeps
+CUPS prints opening and closing audit tapes. The live image keeps
 `cups`, `cups-client`, `cups-filters`, and `ipp-usb`, then adds open-source
 PPD collections and model drivers:
 

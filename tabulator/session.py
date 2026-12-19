@@ -11,7 +11,7 @@ from PIL import Image
 
 from crypto.audit_log import AuditLog, canonical_json, sha3_256_hex, utc_now
 from crypto.cvr import make_exported_cvr, prepare_exported_cvrs
-from crypto.durable import write_fsync
+from crypto.durable import unlink_fsync, write_fsync
 from crypto.pq_sign import (
     ALGORITHM,
     encode_hex,
@@ -20,14 +20,15 @@ from crypto.pq_sign import (
     sign_bytes,
 )
 from crypto.verify_bundle import (
-    BATCH_FORMAT,
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
+    STATE_FORMAT,
+    inspect_prior_parts,
     tally_from_cvrs,
     verify_bundle,
 )
 from tabulator.ballot_spec import load_ballot_spec
-from tabulator.data_dir import batch_size, next_part_dir, resolve_data_dir
+from tabulator.data_dir import next_part_dir, resolve_data_dir
 from tabulator.omr import interpret_ballot, render_overlay
 from tabulator.printer import (
     ballot_audit_line,
@@ -41,9 +42,18 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SPEC = ROOT / "demo" / "sample_election.json"
 DEFAULT_WORK = ROOT / "var" / "session"
 
+STORAGE_ERROR_MESSAGE = (
+    "RBO_DATA storage error: the ballot was not recorded. "
+    "Check that the Election Day volume is inserted, writable, and has free space."
+)
+
 
 class SessionError(RuntimeError):
     """Raised when a precinct operation is requested in the wrong state."""
+
+
+class StorageError(RuntimeError):
+    """Raised when a durable RBO_DATA write fails and the ballot must not be accepted."""
 
 
 class PrecinctSession:
@@ -65,7 +75,6 @@ class PrecinctSession:
         self.secret_key: bytes | None = None
         self.audit = AuditLog()
         self.cvr_bodies: list[dict[str, Any]] = []
-        self.pending_batch: list[dict[str, Any]] = []
         self.ballots: list[dict[str, Any]] = []
         self.zero_tape = ""
         self.closing_tape = ""
@@ -73,8 +82,7 @@ class PrecinctSession:
         self.opened_at: str | None = None
         self.closed_at: str | None = None
         self.part_dir: Path | None = None
-        self.batch_number = 0
-        self.checkpoint_paths: list[Path] = []
+        self.last_ballot_durable = False
 
     def open_precinct(self) -> dict[str, Any]:
         if self.state == "open":
@@ -101,7 +109,18 @@ class PrecinctSession:
         )
         if self.data_root is not None:
             self.part_dir = next_part_dir(self.data_root)
-            write_fsync(self.part_dir / "zero_tape.txt", self.zero_tape)
+            try:
+                write_fsync(self.part_dir / "zero_tape.txt", self.zero_tape)
+                # Empty signed snapshot so an opened-and-unvoted part still
+                # has a verifiable record after a power cut.
+                self._write_running_state(self.cvr_bodies)
+            except OSError as exc:
+                self.audit.record("storage_error", {"detail": str(exc)})
+                self.reset()
+                raise StorageError(
+                    "RBO_DATA storage error: the precinct could not be opened. "
+                    "Check that the Election Day volume is inserted, writable, and has free space."
+                ) from exc
         return self.snapshot()
 
     def scan_ballot(self) -> dict[str, Any]:
@@ -134,9 +153,18 @@ class PrecinctSession:
             "scan": scan_info,
         }
         exported_preview = make_exported_cvr(cvr_body)
-        self.cvr_bodies.append(cvr_body)
-        self.pending_batch.append(cvr_body)
+        candidate_bodies = [*self.cvr_bodies, cvr_body]
+        durable = False
+        if self.part_dir is not None:
+            try:
+                self._write_running_state(candidate_bodies)
+            except OSError as exc:
+                self.audit.record("storage_error", {"detail": str(exc)})
+                raise StorageError(STORAGE_ERROR_MESSAGE) from exc
+            durable = True
 
+        # Fail-closed: commit RAM and UI acceptance only after the durable write.
+        self.cvr_bodies.append(cvr_body)
         ballot = {
             "ballot_id": ballot_id,
             "image_path": str(image_path),
@@ -145,14 +173,17 @@ class PrecinctSession:
             "interpretation": interpretation,
             "cvr": exported_preview,
             "audit_line": ballot_audit_line(ballot_id, interpretation, exported_preview["hash"]),
+            "durable": durable,
+            "accept_message": (
+                "ACCEPTED — Ballot recorded on RBO_DATA" if durable else "ACCEPTED"
+            ),
         }
         self.ballots.append(ballot)
+        self.last_ballot_durable = durable
         emit_receipt(
             "\n".join(item["audit_line"] for item in self.ballots) + "\n",
             self.work_dir / "batch_audit.txt",
         )
-        if self.part_dir is not None and len(self.pending_batch) >= batch_size():
-            self._write_batch_checkpoint()
         return ballot
 
     def tally(self) -> dict[str, Any]:
@@ -164,17 +195,16 @@ class PrecinctSession:
             raise SessionError("precinct is not open")
         if self.public_key is None or self.secret_key is None:
             raise SessionError("precinct keys are missing")
-        if self.part_dir is not None and self.pending_batch:
-            self._write_batch_checkpoint()
-        self.closed_at = utc_now()
+        closed_at = utc_now()
         exported_cvrs = prepare_exported_cvrs(self.cvr_bodies)
         tally = tally_from_cvrs(exported_cvrs, self.spec["contests"])
-        self.audit.record(
+        close_audit = AuditLog()
+        close_audit._records = [dict(record) for record in self.audit.records]
+        close_audit.record(
             "precinct_close",
             {
-                "closed_at": self.closed_at,
+                "closed_at": closed_at,
                 "ballots_cast": tally["ballots_cast"],
-                "batches_written": self.batch_number,
             },
         )
         payload = {
@@ -183,29 +213,41 @@ class PrecinctSession:
             "precinct_id": self.spec["precinct_id"],
             "precinct_name": self.spec["precinct_name"],
             "opened_at": self.opened_at,
-            "closed_at": self.closed_at,
+            "closed_at": closed_at,
             "contests": self._contest_payload(),
-            "audit_log": self.audit.records,
+            "audit_log": close_audit.records,
             "cvrs": exported_cvrs,
             "tally": tally,
         }
-        self.bundle = self._sign_document(BUNDLE_FORMAT, payload)
-        signature = bytes.fromhex(self.bundle["signature_hex"])
+        bundle = self._sign_document(BUNDLE_FORMAT, payload)
+        signature = bytes.fromhex(bundle["signature_hex"])
         fingerprint = public_key_fingerprint(self.public_key)
         signature_fp = hashlib.sha3_256(signature).hexdigest()
-        self.closing_tape = closing_tally_tape(
+        closing_tape = closing_tally_tape(
             self.spec,
             tally,
             fingerprint,
-            self.audit.head,
+            close_audit.head,
             signature_fp,
         )
-        emit_receipt(self.closing_tape, self.work_dir / "closing_tape.txt")
-        bundle_text = json.dumps(self.bundle, indent=2, sort_keys=True) + "\n"
-        write_fsync(self.work_dir / "precinct_bundle.json", bundle_text)
-        if self.part_dir is not None:
-            write_fsync(self.part_dir / "precinct_bundle.json", bundle_text)
-            write_fsync(self.part_dir / "closing_tape.txt", self.closing_tape)
+        bundle_text = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
+        try:
+            write_fsync(self.work_dir / "precinct_bundle.json", bundle_text)
+            emit_receipt(closing_tape, self.work_dir / "closing_tape.txt")
+            if self.part_dir is not None:
+                write_fsync(self.part_dir / "bundle.json", bundle_text)
+                write_fsync(self.part_dir / "closing_tape.txt", closing_tape)
+                unlink_fsync(self.part_dir / "state.json")
+        except OSError as exc:
+            self.audit.record("storage_error", {"detail": str(exc)})
+            raise StorageError(
+                "RBO_DATA storage error: the precinct could not be closed. "
+                "Check that the Election Day volume is inserted, writable, and has free space."
+            ) from exc
+        self.closed_at = closed_at
+        self.audit = close_audit
+        self.bundle = bundle
+        self.closing_tape = closing_tape
         self.state = "closed-exported"
         # Secret key is retained only in process memory until reset; it is never exported.
         return self.snapshot()
@@ -225,6 +267,7 @@ class PrecinctSession:
 
     def snapshot(self) -> dict[str, Any]:
         fingerprint = public_key_fingerprint(self.public_key) if self.public_key else None
+        recovery = self._prior_parts_status()
         return {
             "state": self.state,
             "election_id": self.spec["election_id"],
@@ -243,45 +286,43 @@ class PrecinctSession:
             "has_bundle": self.bundle is not None,
             "data_dir": str(self.data_root) if self.data_root else None,
             "part_dir": str(self.part_dir) if self.part_dir else None,
-            "batches_written": self.batch_number,
-            "batch_size": batch_size(),
+            "rbo_data_active": self.data_root is not None,
+            "last_ballot_durable": self.last_ballot_durable,
+            "prior_parts_recovered": recovery["prior_parts_recovered"],
+            "prior_parts_ok": recovery["prior_parts_ok"],
+            "prior_parts_inspected": recovery["prior_parts_inspected"],
         }
 
-    def _write_batch_checkpoint(self) -> Path:
+    def _prior_parts_status(self) -> dict[str, Any]:
+        if self.data_root is None:
+            return {
+                "prior_parts_recovered": 0,
+                "prior_parts_ok": True,
+                "prior_parts_inspected": 0,
+            }
+        return inspect_prior_parts(self.data_root, exclude=self.part_dir)
+
+    def _write_running_state(self, cvr_bodies: list[dict[str, Any]]) -> Path:
         if self.public_key is None or self.secret_key is None:
             raise SessionError("precinct keys are missing")
         if self.part_dir is None:
             raise SessionError("no Election Day data directory is configured")
-        if not self.pending_batch:
-            raise SessionError("no ballots pending for a batch checkpoint")
-        self.batch_number += 1
-        shuffled = prepare_exported_cvrs(self.pending_batch)
+        shuffled = prepare_exported_cvrs(cvr_bodies)
         fingerprint = public_key_fingerprint(self.public_key)
         payload = {
             "election_id": self.spec["election_id"],
+            "election_name": self.spec["election_name"],
             "precinct_id": self.spec["precinct_id"],
-            "batch_number": self.batch_number,
+            "precinct_name": self.spec["precinct_name"],
             "contests": self._contest_payload(),
             "cvrs": shuffled,
             "tally": tally_from_cvrs(shuffled, self.spec["contests"]),
             "public_key_fingerprint": fingerprint,
         }
-        checkpoint = self._sign_document(BATCH_FORMAT, payload)
-        path = self.part_dir / f"batch_{self.batch_number:04d}.json"
-        text = json.dumps(checkpoint, indent=2, sort_keys=True) + "\n"
+        snapshot = self._sign_document(STATE_FORMAT, payload)
+        path = self.part_dir / "state.json"
+        text = json.dumps(snapshot, indent=2, sort_keys=True) + "\n"
         write_fsync(path, text)
-        digest = sha3_256_hex(path.read_bytes())
-        self.audit.record(
-            "batch_checkpoint_written",
-            {
-                "batch_number": self.batch_number,
-                "ballot_count": len(shuffled),
-                "checkpoint_sha3_256": digest,
-                "public_key_fingerprint": fingerprint,
-            },
-        )
-        self.pending_batch = []
-        self.checkpoint_paths.append(path)
         return path
 
     def _sign_document(self, fmt: str, payload: dict[str, Any]) -> dict[str, Any]:

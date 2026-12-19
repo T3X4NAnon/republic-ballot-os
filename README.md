@@ -19,10 +19,10 @@ chain of custody.
 4. Flags overvotes and marginal marks for bipartisan human adjudication.
 5. Keeps a SHA3-256 hash-chained audit log of system and session events.
 6. Cryptographically shuffles Cast Vote Records before hashing and signing.
-7. Prints opening, batch, and closing paper audit tapes that bind the
+7. Prints opening and closing paper audit tapes that bind the
    ephemeral ML-DSA-65 public-key fingerprint to the physical machine.
-8. Optionally writes fsync-flushed, signed batch checkpoints to a writable
-   Election Day volume labeled `RBO_DATA`.
+8. Optionally writes an fsync-flushed, signed running snapshot of every
+   accepted ballot to a writable Election Day volume labeled `RBO_DATA`.
 9. Signs the precinct bundle with NIST FIPS 204 **ML-DSA-65**.
 10. Verifies a single-session bundle or a multi-part power-loss recovery
     directory offline: signature, audit chain, shuffled CVRs, and tally math.
@@ -35,7 +35,7 @@ flowchart LR
   OMR -->|overvote / marginal| Adj[Bipartisan adjudication]
   CVR --> Shuffle[SystemRandom shuffle]
   Shuffle --> Sign[ML-DSA-65 precinct signature]
-  Shuffle --> Checkpoint[Signed RBO_DATA batch]
+  Shuffle --> Checkpoint[Signed RBO_DATA state.json]
   Sign --> Bundle[Exported precinct bundle]
   Bundle --> Verify[Offline verifier]
   OMR --> UI[Localhost kiosk UI]
@@ -51,7 +51,7 @@ flowchart LR
 | Printer | USB CUPS printer from a county or state office fleet: IPP Everywhere, HP, Brother, Ricoh, Kyocera, Konica Minolta, Xerox, Lexmark, Canon, Epson, Samsung, OKI, and similar open-source Bookworm `main` drivers |
 | Power | UPS sized for the PC, scanner, display, and printer |
 | OS media | Write-protected USB stick for the live ISO |
-| Election Day data | Optional second USB stick, or second partition, labeled `RBO_DATA` |
+| Election Day data | Optional second USB stick, or second partition, labeled `RBO_DATA`, formatted **ext4** |
 | Export media | Separate witnessed media for the signed bundle |
 | Network | None. Unplug Ethernet. Disable Wi-Fi, Bluetooth, and remote-management firmware |
 
@@ -148,15 +148,16 @@ test. This helper is confined to `tests/` and is excluded from the live OS:
 ## Ballot secrecy
 
 The SHA3-256 hash-chained audit log records system and session events only:
-precinct open, zero tape printed, hardware errors, batch checkpoint written,
-and precinct close.
+precinct open, zero tape printed, hardware or storage errors, and precinct
+close. Per-ballot acceptance is not written as a timestamped audit event.
 
-Cast Vote Records are **not** stored or exported in scan order. Before a batch
-checkpoint or the final bundle is hashed and signed, the kiosk shuffles the
-CVR list with `secrets.SystemRandom().shuffle(...)`. Exported CVRs omit
-per-ballot timestamps, sequential scan numbers, and `prev_hash` links. An
-observer who notes voter arrival order therefore cannot map a published CVR
-back to a voter.
+Cast Vote Records are **not** stored or exported in scan order. Before each
+durable `part_XX/state.json` snapshot or the final bundle is hashed and
+signed, the kiosk shuffles the full CVR list with
+`secrets.SystemRandom().shuffle(...)`. Exported CVRs omit per-ballot
+timestamps, sequential scan numbers, and `prev_hash` links. An observer who
+notes voter arrival order therefore cannot map a published CVR back to a
+voter.
 
 ## Public-key witnessing
 
@@ -174,21 +175,31 @@ Use a UPS plus two sticks, or one dual-partition stick:
 | Volume | Role |
 | --- | --- |
 | Write-protected OS stick / boot partition | Read-only live image |
-| Writable `RBO_DATA` stick or data partition | Signed batch checkpoints |
+| Writable `RBO_DATA` stick or data partition | Per-ballot signed `state.json` snapshots |
 
-Set `RBO_DATA_DIR`, or insert media labeled `RBO_DATA`. The live image mounts
+Set `RBO_DATA_DIR`, or insert media labeled `RBO_DATA`. Format that volume as
+**ext4** (journaling). Keep the live-image mount options `nosuid,nodev,noexec`.
+FAT32 is a weaker choice for crash consistency. The live image mounts
 **only** that label at `/mnt/rbo-data` with `nosuid,nodev,noexec` and leaves
 random USB storage unmounted. Hotplug asks systemd to start
 `rbo-data-mount.service` instead of running the mount helper directly from
 udev. See [os-build/RBO_DATA.md](os-build/RBO_DATA.md).
 
-Every `RBO_BATCH_SIZE` ballots (default 25) the kiosk writes an fsync-flushed,
-ML-DSA-65-signed, shuffled checkpoint (`batch_0001.json`, `batch_0002.json`,
-…) under `part_XX/` on `RBO_DATA`. If power drops mid-day, completed batches
-remain cryptographically verifiable as Part 1 under the morning's witnessed
-keypair. After reboot the kiosk starts clean with a **new** ephemeral keypair
-and a new witnessed zero tape as Part 2. Ballots scanned after the last
-completed checkpoint must be rescanned; paper remains the source of truth.
+On every accepted ballot the kiosk freshly shuffles **all** CVRs in the
+current `part_XX`, signs the running snapshot with that part's ephemeral
+ML-DSA-65 key, and atomically writes `part_XX/state.json` (`tmp` → `flush` →
+`fsync` → `os.replace` → directory `fsync`). The ballot is committed in RAM
+and shown as accepted only after that write succeeds. If `RBO_DATA` is
+unplugged, read-only, or full, the kiosk fails closed and reports a storage
+error.
+
+If power drops mid-day, every already-accepted ballot remains in the last
+complete `state.json`. After reboot the kiosk leaves prior `part_XX/`
+directories untouched, starts clean with a **new** ephemeral keypair and a
+new witnessed zero tape, and writes new ballots into `part_{XX+1}/`. The
+status strip shows `Prior parts recovered: N ballots` so poll workers can
+reconcile a single ambiguous in-flight ballot against the poll book. Paper
+remains the source of truth.
 
 ## Localhost API hardening
 
@@ -265,8 +276,8 @@ os-build/verify-image.sh --policy
 1. At precinct open, the kiosk generates an ML-DSA-65 keypair. The secret key
    stays in process memory and is never written into the export bundle or
    onto `RBO_DATA`.
-2. System events append to the SHA3-256 audit hash chain. CVRs stay in RAM
-   until they are shuffled for a batch checkpoint or the closing bundle.
+2. System events append to the SHA3-256 audit hash chain. On each accepted
+   ballot the full CVR list is shuffled and written as signed `state.json`.
 3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
    payload (election metadata, contests, audit log, shuffled CVRs, and tally),
    hashes it with SHA3-256, and signs those bytes with ML-DSA-65 using
@@ -280,7 +291,7 @@ python -m crypto.verify_bundle /path/to/RBO_DATA
 
 The verifier checks, in order:
 
-- bundle or checkpoint format and algorithm identifier
+- bundle, running-state, or legacy checkpoint format and algorithm identifier
 - payload SHA3-256
 - ML-DSA-65 signature and public-key fingerprint
 - audit-log hash chain (session bundles)

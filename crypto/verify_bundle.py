@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Offline verifier for Republic Ballot OS precinct bundles and recovery parts.
 
-Checks a single signed session bundle, or a multi-part power-loss recovery
-directory containing signed batch checkpoints from one or more boots.
+Checks a single signed session bundle, a running per-ballot ``state.json``
+snapshot, or a multi-part power-loss recovery directory from one or more boots.
 """
 
 from __future__ import annotations
@@ -18,8 +18,13 @@ from crypto.cvr import verify_exported_cvrs
 from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify_bytes
 
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
+STATE_FORMAT = "republic-ballot-os-running-state"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
 BUNDLE_VERSION = "0.1.2"
+
+
+class RecordLoadError(ValueError):
+    """Raised when a signed record cannot be read as a JSON object."""
 
 
 def tally_from_cvrs(cvrs: list[dict[str, Any]], contests: list[dict[str, Any]]) -> dict[str, Any]:
@@ -109,14 +114,51 @@ def verify_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
     return _verify_signed_object(bundle, expected_format=BUNDLE_FORMAT, require_audit=True)
 
 
+def verify_state(state: dict[str, Any]) -> dict[str, Any]:
+    """Verify one ML-DSA-65-signed, shuffled per-ballot running snapshot."""
+    return _verify_signed_object(state, expected_format=STATE_FORMAT, require_audit=False)
+
+
 def verify_checkpoint(checkpoint: dict[str, Any]) -> dict[str, Any]:
-    """Verify one ML-DSA-65-signed, shuffled batch checkpoint."""
+    """Verify one ML-DSA-65-signed, shuffled legacy batch checkpoint."""
     return _verify_signed_object(checkpoint, expected_format=BATCH_FORMAT, require_audit=False)
 
 
+def load_json_document(path: Path) -> dict[str, Any]:
+    """Load a signed JSON object, failing closed on empty or corrupt files."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise RecordLoadError(f"could not read {path.name}: {exc}") from exc
+    if not raw.strip():
+        raise RecordLoadError(f"{path.name} is zero-length or empty")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RecordLoadError(f"{path.name} is corrupt JSON: {exc}") from exc
+    if not isinstance(document, dict):
+        raise RecordLoadError(f"{path.name} is not a JSON object")
+    return document
+
+
 def verify_bundle_file(path: Path) -> dict[str, Any]:
-    bundle = json.loads(path.read_text(encoding="utf-8"))
-    return verify_bundle(bundle)
+    try:
+        document = load_json_document(path)
+    except RecordLoadError as exc:
+        return {
+            "ok": False,
+            "checks": [{"name": "json", "ok": False, "detail": str(exc)}],
+        }
+    return verify_signed_document(document)
+
+
+def verify_signed_document(document: dict[str, Any]) -> dict[str, Any]:
+    fmt = document.get("format")
+    if fmt == STATE_FORMAT:
+        return verify_state(document)
+    if fmt == BATCH_FORMAT:
+        return verify_checkpoint(document)
+    return verify_bundle(document)
 
 
 def verify_path(path: Path) -> dict[str, Any]:
@@ -125,7 +167,7 @@ def verify_path(path: Path) -> dict[str, Any]:
         report = verify_bundle_file(path)
         report["mode"] = "bundle"
         fingerprint = _fingerprint_from_file(path)
-        tally = _tally_from_bundle_file(path) if report["ok"] else None
+        tally = _tally_from_signed_file(path) if report["ok"] else None
         ballots = tally.get("ballots_cast") if isinstance(tally, dict) else 0
         report["parts"] = [
             {
@@ -134,7 +176,7 @@ def verify_path(path: Path) -> dict[str, Any]:
                 "detail": (
                     f"verified fingerprint {fingerprint} ballots={ballots}"
                     if report["ok"]
-                    else "bundle verification failed"
+                    else _first_failure(report)
                 ),
                 "fingerprint": fingerprint,
                 "tally": tally,
@@ -195,6 +237,40 @@ def verify_recovery_directory(root: Path) -> dict[str, Any]:
     }
 
 
+def inspect_prior_parts(root: Path, *, exclude: Path | None = None) -> dict[str, Any]:
+    """Read-only count of verified ballots in prior ``part_XX`` directories.
+
+    Prior parts are never modified. The returned count includes only parts
+    whose signatures and tallies verify.
+    """
+    recovered = 0
+    failed: list[str] = []
+    inspected = 0
+    exclude_resolved = exclude.resolve() if exclude is not None else None
+    if not root.exists():
+        return {
+            "prior_parts_recovered": 0,
+            "prior_parts_ok": True,
+            "prior_parts_inspected": 0,
+            "prior_parts_failed": [],
+        }
+    for part in discover_parts(root):
+        if exclude_resolved is not None and part.resolve() == exclude_resolved:
+            continue
+        inspected += 1
+        report = verify_part(part)
+        if report["ok"] and isinstance(report.get("tally"), dict):
+            recovered += int(report["tally"].get("ballots_cast", 0))
+        else:
+            failed.append(part.name)
+    return {
+        "prior_parts_recovered": recovered,
+        "prior_parts_ok": not failed,
+        "prior_parts_inspected": inspected,
+        "prior_parts_failed": failed,
+    }
+
+
 def discover_parts(root: Path) -> list[Path]:
     named = sorted(
         entry
@@ -203,74 +279,66 @@ def discover_parts(root: Path) -> list[Path]:
     )
     if named:
         return named
-    if (root / "precinct_bundle.json").exists() or list(root.glob("batch_*.json")):
+    if _directory_has_records(root):
         return [root]
-    nested = sorted(
-        entry
-        for entry in root.iterdir()
-        if entry.is_dir()
-        and ((entry / "precinct_bundle.json").exists() or list(entry.glob("batch_*.json")))
-    )
+    nested = sorted(entry for entry in root.iterdir() if entry.is_dir() and _directory_has_records(entry))
     return nested
 
 
 def verify_part(part: Path) -> dict[str, Any]:
-    """Verify one boot's closing bundle and/or signed batch checkpoints."""
-    bundle_path = part / "precinct_bundle.json"
-    batch_paths = sorted(part.glob("batch_*.json"))
+    """Verify one boot's closing bundle, running snapshot, or legacy batches."""
+    bundle_path = _first_existing(part, ("bundle.json", "precinct_bundle.json"))
+    state_path = part / "state.json"
+    batch_paths = _json_records(part, "batch_*.json")
     checks: list[dict[str, Any]] = []
     fingerprints: set[str] = set()
     tally: dict[str, Any] | None = None
     batch_cvrs: list[dict[str, Any]] = []
     contests: list[dict[str, Any]] = []
 
-    if not bundle_path.exists() and not batch_paths:
+    if bundle_path is None and not state_path.exists() and not batch_paths:
         return {
             "id": part.name,
             "ok": False,
-            "detail": "part contains neither a signed bundle nor batch checkpoints",
+            "detail": "part contains no valid verified record",
             "fingerprint": None,
             "tally": None,
             "checks": [{"name": "contents", "ok": False, "detail": "empty part"}],
         }
 
-    for batch_path in batch_paths:
-        checkpoint = json.loads(batch_path.read_text(encoding="utf-8"))
-        report = verify_checkpoint(checkpoint)
-        checks.append(
-            {
-                "name": batch_path.name,
-                "ok": report["ok"],
-                "detail": "checkpoint valid" if report["ok"] else _first_failure(report),
-            }
+    if bundle_path is not None:
+        loaded = _load_and_verify(bundle_path, verify_bundle)
+        checks.append(loaded["check"])
+        document = loaded.get("document")
+        if isinstance(document, dict):
+            fingerprint = document.get("public_key_fingerprint")
+            if fingerprint:
+                fingerprints.add(fingerprint)
+            if loaded["ok"]:
+                tally = (document.get("payload") or {}).get("tally")
+                contests = (document.get("payload") or {}).get("contests") or contests
+        if batch_paths and bundle_path.name == "precinct_bundle.json":
+            contests = _verify_legacy_batches(
+                batch_paths, checks, fingerprints, batch_cvrs, contests
+            )
+    elif state_path.exists():
+        loaded = _load_and_verify(state_path, verify_state)
+        checks.append(loaded["check"])
+        document = loaded.get("document")
+        if isinstance(document, dict):
+            fingerprint = document.get("public_key_fingerprint")
+            if fingerprint:
+                fingerprints.add(fingerprint)
+            if loaded["ok"]:
+                payload = document.get("payload") or {}
+                tally = payload.get("tally")
+                contests = payload.get("contests") or contests
+    else:
+        contests = _verify_legacy_batches(
+            batch_paths, checks, fingerprints, batch_cvrs, contests
         )
-        fingerprint = checkpoint.get("public_key_fingerprint")
-        if fingerprint:
-            fingerprints.add(fingerprint)
-        if report["ok"]:
-            payload = checkpoint.get("payload") or {}
-            batch_cvrs.extend(payload.get("cvrs") or [])
-            if payload.get("contests"):
-                contests = payload["contests"]
-
-    if bundle_path.exists():
-        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
-        report = verify_bundle(bundle)
-        checks.append(
-            {
-                "name": "precinct_bundle.json",
-                "ok": report["ok"],
-                "detail": "bundle valid" if report["ok"] else _first_failure(report),
-            }
-        )
-        fingerprint = bundle.get("public_key_fingerprint")
-        if fingerprint:
-            fingerprints.add(fingerprint)
-        if report["ok"]:
-            tally = (bundle.get("payload") or {}).get("tally")
-            contests = (bundle.get("payload") or {}).get("contests") or contests
-    elif batch_cvrs and contests:
-        tally = tally_from_cvrs(batch_cvrs, contests)
+        if batch_cvrs and contests:
+            tally = tally_from_cvrs(batch_cvrs, contests)
 
     if len(fingerprints) > 1:
         checks.append(
@@ -304,6 +372,75 @@ def verify_part(part: Path) -> dict[str, Any]:
         "tally": tally if ok else None,
         "checks": checks,
     }
+
+
+def _verify_legacy_batches(
+    batch_paths: list[Path],
+    checks: list[dict[str, Any]],
+    fingerprints: set[str],
+    batch_cvrs: list[dict[str, Any]],
+    contests: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    for batch_path in batch_paths:
+        loaded = _load_and_verify(batch_path, verify_checkpoint)
+        checks.append(loaded["check"])
+        document = loaded.get("document")
+        if not isinstance(document, dict):
+            continue
+        fingerprint = document.get("public_key_fingerprint")
+        if fingerprint:
+            fingerprints.add(fingerprint)
+        if loaded["ok"]:
+            payload = document.get("payload") or {}
+            batch_cvrs.extend(payload.get("cvrs") or [])
+            if payload.get("contests"):
+                contests = payload["contests"]
+    return contests
+
+
+def _load_and_verify(path: Path, verifier) -> dict[str, Any]:
+    try:
+        document = load_json_document(path)
+    except RecordLoadError as exc:
+        return {
+            "ok": False,
+            "document": None,
+            "check": {"name": path.name, "ok": False, "detail": str(exc)},
+        }
+    report = verifier(document)
+    return {
+        "ok": report["ok"],
+        "document": document,
+        "check": {
+            "name": path.name,
+            "ok": report["ok"],
+            "detail": "record valid" if report["ok"] else _first_failure(report),
+        },
+    }
+
+
+def _json_records(part: Path, pattern: str) -> list[Path]:
+    return sorted(
+        path
+        for path in part.glob(pattern)
+        if path.is_file() and not path.name.endswith(".tmp")
+    )
+
+
+def _first_existing(part: Path, names: tuple[str, ...]) -> Path | None:
+    for name in names:
+        path = part / name
+        if path.exists():
+            return path
+    return None
+
+
+def _directory_has_records(path: Path) -> bool:
+    if (path / "bundle.json").exists() or (path / "precinct_bundle.json").exists():
+        return True
+    if (path / "state.json").exists():
+        return True
+    return bool(_json_records(path, "batch_*.json"))
 
 
 def _verify_signed_object(
@@ -386,6 +523,7 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "precinct_open",
         "zero_tape_printed",
         "hardware_error",
+        "storage_error",
         "batch_checkpoint_written",
         "precinct_close",
     }
@@ -419,26 +557,26 @@ def _first_failure(report: dict[str, Any]) -> str:
 
 def _fingerprint_from_file(path: Path) -> str | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8")).get("public_key_fingerprint")
+        return load_json_document(path).get("public_key_fingerprint")
     except Exception:
         return None
 
 
-def _tally_from_bundle_file(path: Path) -> dict[str, Any] | None:
+def _tally_from_signed_file(path: Path) -> dict[str, Any] | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8")).get("payload", {}).get("tally")
+        return load_json_document(path).get("payload", {}).get("tally")
     except Exception:
         return None
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify a Republic Ballot OS precinct bundle or multi-part recovery directory."
+        description="Verify a Republic Ballot OS precinct bundle, running state, or multi-part recovery directory."
     )
     parser.add_argument(
         "bundle",
         type=Path,
-        help="Path to an exported precinct bundle JSON or a recovery directory",
+        help="Path to an exported precinct bundle JSON, a running state.json, or a recovery directory",
     )
     parser.add_argument("--json", action="store_true", help="Print the full verification report as JSON")
     args = parser.parse_args(argv)
