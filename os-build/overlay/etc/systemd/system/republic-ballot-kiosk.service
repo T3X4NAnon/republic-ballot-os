@@ -1,12 +1,14 @@
 [Unit]
 Description=Republic Ballot OS localhost kiosk tabulator
-After=local-fs.target
-Wants=local-fs.target
+After=local-fs.target rbo-data-mount.service
+Wants=local-fs.target rbo-data-mount.service
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/republic-ballot-os
 Environment=PYTHONUNBUFFERED=1
+Environment=RBO_DATA_DIR=/mnt/rbo-data
+Environment=RBO_BATCH_SIZE=25
 ExecStart=/opt/republic-ballot-os/.venv/bin/python -m ui.app
 Restart=on-failure
 RestartSec=2

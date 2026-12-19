@@ -10,9 +10,16 @@ from typing import Any
 from crypto.audit_log import utc_now
 
 
+def format_fingerprint(fingerprint: str) -> str:
+    """Group a hex fingerprint so witnesses can compare it by eye."""
+    compact = fingerprint.replace(" ", "").strip()
+    return " ".join(compact[index : index + 8] for index in range(0, len(compact), 8))
+
+
 def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_head: str) -> str:
+    grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.0",
+        "REPUBLIC BALLOT OS  v0.1.1",
         "PRECINCT OPENING ZERO TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -28,9 +35,16 @@ def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_h
             "-" * 42,
             "Ballots cast .............. 0",
             f"SHA3-256 chain head ....... {chain_head}",
-            f"ML-DSA-65 key fingerprint . {public_key_fingerprint}",
+            "",
+            "ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT",
+            "Compare this value with the kiosk status strip.",
+            grouped,
+            public_key_fingerprint,
+            "",
             "Witness 1 signature: ____________________",
             "Witness 2 signature: ____________________",
+            "Witness 1 fingerprint check: ____________",
+            "Witness 2 fingerprint check: ____________",
             "",
         ]
     )
@@ -56,8 +70,9 @@ def closing_tally_tape(
     chain_head: str,
     signature_fingerprint: str,
 ) -> str:
+    grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.0",
+        "REPUBLIC BALLOT OS  v0.1.1",
         "PRECINCT CLOSING TALLY TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -80,10 +95,17 @@ def closing_tally_tape(
             f"Ballots accepted .......... {tally['ballots_accepted']}",
             f"Held for adjudication ..... {tally['ballots_adjudicate']}",
             f"SHA3-256 chain head ....... {chain_head}",
-            f"ML-DSA-65 key fingerprint . {public_key_fingerprint}",
+            "",
+            "ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT",
+            "Must match the opening zero tape and kiosk status strip.",
+            grouped,
+            public_key_fingerprint,
             f"Bundle signature SHA3-256 . {signature_fingerprint}",
+            "",
             "Witness 1 signature: ____________________",
             "Witness 2 signature: ____________________",
+            "Witness 1 fingerprint check: ____________",
+            "Witness 2 fingerprint check: ____________",
             "",
         ]
     )

@@ -1,7 +1,8 @@
-"""Append-only SHA3-256 hash-chained precinct audit log and CVR ledger.
+"""Append-only SHA3-256 hash-chained precinct audit log.
 
-Each record commits to the previous record's digest. Any insertion, deletion,
-reordering, or payload edit breaks the chain and is reported by ``verify()``.
+The audit log records system and session events only: precinct open, zero
+tape printed, hardware errors, batch checkpoints, and precinct close.
+Cast Vote Records are not chained in scan order; see ``crypto.cvr``.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ class HashChain:
 
 
 class AuditLog(HashChain):
-    """Precinct event log: open, scan, flag, close, export."""
+    """Precinct event log for system and session events."""
 
     def __init__(self) -> None:
         super().__init__("audit")
@@ -101,16 +102,6 @@ class AuditLog(HashChain):
                 "payload": payload or {},
             }
         )
-
-
-class CvrLedger(HashChain):
-    """Cast Vote Record ledger. One record per scanned ballot."""
-
-    def __init__(self) -> None:
-        super().__init__("cvr")
-
-    def record_cvr(self, cvr: dict[str, Any]) -> dict[str, Any]:
-        return self.append({"cvr": cvr, "recorded_at": utc_now()})
 
 
 def verify_chain(kind: str, records: list[dict[str, Any]]) -> tuple[bool, str]:

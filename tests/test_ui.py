@@ -1,16 +1,20 @@
 from fastapi.testclient import TestClient
 
-from ui.app import app, session
-
-
-client = TestClient(app)
+from ui.app import KIOSK_TOKEN, app, session
 
 
 def setup_function():
     session.reset()
 
 
+def _client() -> TestClient:
+    client = TestClient(app, base_url="http://127.0.0.1:8080")
+    client.headers.update({"Authorization": f"Bearer {KIOSK_TOKEN}"})
+    return client
+
+
 def test_index_and_static_assets_are_offline():
+    client = _client()
     home = client.get("/")
     assert home.status_code == 200
     assert "Precinct Tabulator" in home.text
@@ -18,7 +22,7 @@ def test_index_and_static_assets_are_offline():
     assert "https://" not in home.text
     assert "Demo scan" not in home.text
     assert "Scan paper ballot" in home.text
-    assert 'id="export-link"' in home.text
+    assert 'id="export-btn"' in home.text
     assert "hidden" in home.text
     assert 'data-theme="light"' in home.text
     assert "Light / Dark" in home.text
@@ -28,6 +32,9 @@ def test_index_and_static_assets_are_offline():
     assert "A+" in home.text
     assert 'data-text-size="normal"' in home.text
     assert 'id="election-meta"' in home.text
+    assert 'id="fingerprint-pill"' in home.text
+    assert KIOSK_TOKEN in home.text
+    assert "{{RBO_KIOSK_TOKEN}}" not in home.text
     assert "<input" not in home.text
     assert 'id="osk"' not in home.text
     assert "keyboard-toggle" not in home.text
@@ -53,12 +60,16 @@ def test_index_and_static_assets_are_offline():
     assert "http://" not in css.text
     assert "https://" not in js.text
     assert "demo" not in js.text.lower()
+    assert "Authorization" in js.text
+    assert "fingerprint-pill" in js.text
 
 
 def test_status_reports_integrity_and_airgap():
+    client = _client()
     response = client.get("/api/status")
     assert response.status_code == 200
     payload = response.json()
+    assert payload["version"] == "0.1.1"
     assert payload["integrity"]["algorithm"] == "SHA3-256"
     assert len(payload["integrity"]["root_sha3_256"]) == 64
     assert "interfaces" in payload["airgap"]
@@ -67,16 +78,25 @@ def test_status_reports_integrity_and_airgap():
 
 
 def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
+    client = _client()
     opened = client.post("/api/open")
     assert opened.status_code == 200
-    assert opened.json()["state"] == "open"
+    body = opened.json()
+    assert body["state"] == "open"
+    fingerprint = body["public_key_fingerprint"]
+    assert fingerprint
+    assert fingerprint in body["zero_tape"]
+
+    status = client.get("/api/status").json()
+    assert status["session"]["public_key_fingerprint"] == fingerprint
 
     scan = client.post("/api/scan")
     assert scan.status_code == 200
-    body = scan.json()
-    assert body["ballot_id"] == "B-0001"
-    assert len(body["cvr_hash"]) == 64
-    overlay = client.get(body["image_url"])
+    scan_body = scan.json()
+    assert scan_body["ballot_id"] == "B-0001"
+    assert len(scan_body["cvr_hash"]) == 64
+    assert "cvr_prev_hash" not in scan_body
+    overlay = client.get(scan_body["image_url"])
     assert overlay.status_code == 200
     assert overlay.headers["content-type"] == "image/png"
 
@@ -86,10 +106,12 @@ def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
 
     tape = client.get("/api/tape")
     assert "ZERO TAPE" in tape.json()["zero_tape"]
+    assert fingerprint in tape.json()["zero_tape"]
 
     closed = client.post("/api/close")
     assert closed.status_code == 200
     assert closed.json()["has_bundle"] is True
+    assert fingerprint in closed.json()["closing_tape"]
 
     export = client.get("/api/export")
     assert export.status_code == 200
@@ -100,11 +122,13 @@ def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
 
 
 def test_scan_before_open_is_rejected():
+    client = _client()
     response = client.post("/api/scan")
     assert response.status_code == 409
 
 
 def test_scan_without_hardware_returns_error():
+    client = _client()
     opened = client.post("/api/open")
     assert opened.status_code == 200
     response = client.post("/api/scan")

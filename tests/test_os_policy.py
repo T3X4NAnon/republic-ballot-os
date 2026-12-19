@@ -47,6 +47,22 @@ def test_touchscreen_kiosk_packages_and_xinitrc_flags():
         assert flag in xinitrc
 
 
+def test_build_iso_installs_modprobe_dir_and_localhost_hardening():
+    build = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    assert 'install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf"' in build
+    assert build.count('install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf"') >= 2
+    assert 'cp "${BUILD_DIR}/modprobe.d/no-network.conf"' not in build
+    app = (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
+    assert 'host="127.0.0.1"' in app
+    assert "0.0.0.0" not in app
+    assert "secrets.token_urlsafe(32)" in app
+    assert "127.0.0.1:8080" in app
+    assert "localhost:8080" in app
+    assert "CORSMiddleware" not in app
+    assert (ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "mount-rbo-data.sh").exists()
+    assert (ROOT / "os-build" / "RBO_DATA.md").exists()
+
+
 def test_production_runtime_has_no_simulated_scanner():
     scanner = (ROOT / "tabulator" / "scanner.py").read_text(encoding="utf-8")
     session = (ROOT / "tabulator" / "session.py").read_text(encoding="utf-8")

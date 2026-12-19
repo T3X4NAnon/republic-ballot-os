@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 TESTS = Path(__file__).resolve().parent
@@ -15,6 +16,7 @@ from generate_ballot import generate_ballot
 from tabulator.ballot_spec import load_ballot_spec
 from tabulator.scanner import SaneScanner
 from tabulator.session import PrecinctSession
+from ui.app import KIOSK_TOKEN, app, session as kiosk_session
 
 
 @pytest.fixture
@@ -58,3 +60,11 @@ def mock_sane_scanner(monkeypatch, spec, sample_deck):
 
     monkeypatch.setattr(SaneScanner, "scan", fake_scan)
     return state
+
+
+@pytest.fixture
+def kiosk_client():
+    kiosk_session.reset()
+    client = TestClient(app, base_url="http://127.0.0.1:8080")
+    client.headers.update({"Authorization": f"Bearer {KIOSK_TOKEN}"})
+    return client

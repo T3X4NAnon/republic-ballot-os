@@ -22,7 +22,7 @@ SECRET_KEY_BYTES = 4032
 SIGNATURE_BYTES = 3309
 
 # Domain-separation context bound into every Republic Ballot OS signature.
-SIGNING_CONTEXT = b"republic-ballot-os-v0.1.0"
+SIGNING_CONTEXT = b"republic-ballot-os-v0.1.1"
 
 
 def generate_keypair() -> tuple[bytes, bytes]:

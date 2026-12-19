@@ -17,20 +17,25 @@ chain of custody.
    If no scanner is attached, scanning fails closed with a hardware error.
 3. Reads fiducial marks and bubble fill ratios with a deterministic OMR engine.
 4. Flags overvotes and marginal marks for bipartisan human adjudication.
-5. Writes Cast Vote Records to a SHA3-256 hash-chained ledger.
-6. Prints opening, batch, and closing paper audit tapes.
-7. Signs the precinct bundle with NIST FIPS 204 **ML-DSA-65**.
-8. Verifies that bundle offline: signature, hash chains, and CVR-to-tally math.
+5. Keeps a SHA3-256 hash-chained audit log of system and session events.
+6. Cryptographically shuffles Cast Vote Records before hashing and signing.
+7. Prints opening, batch, and closing paper audit tapes that bind the
+   ephemeral ML-DSA-65 public-key fingerprint to the physical machine.
+8. Optionally writes fsync-flushed, signed batch checkpoints to a writable
+   Election Day volume labeled `RBO_DATA`.
+9. Signs the precinct bundle with NIST FIPS 204 **ML-DSA-65**.
+10. Verifies a single-session bundle or a multi-part power-loss recovery
+    directory offline: signature, audit chain, shuffled CVRs, and tally math.
 
 ```mermaid
 flowchart LR
   Ballot[Hand-marked paper ballot] --> Scanner[USB SANE scanner]
   Scanner --> OMR[Fiducial + OMR engine]
-  OMR -->|valid / undervote| CVR[CVR ledger]
+  OMR -->|valid / undervote| CVR[In-memory CVRs]
   OMR -->|overvote / marginal| Adj[Bipartisan adjudication]
-  CVR --> Chain[SHA3-256 hash chain]
-  Chain --> Tape[CUPS paper audit tape]
-  Chain --> Sign[ML-DSA-65 precinct signature]
+  CVR --> Shuffle[SystemRandom shuffle]
+  Shuffle --> Sign[ML-DSA-65 precinct signature]
+  Shuffle --> Checkpoint[Signed RBO_DATA batch]
   Sign --> Bundle[Exported precinct bundle]
   Bundle --> Verify[Offline verifier]
   OMR --> UI[Localhost kiosk UI]
@@ -44,7 +49,10 @@ flowchart LR
 | Scanner | USB SANE-compatible flatbed **or** high-speed duplex ADF sheet-fed scanner |
 | Display | USB or HDMI touchscreen kiosk panel, or a conventional monitor with a mouse |
 | Printer | CUPS-supported laser printer or USB/serial thermal receipt printer |
-| Media | Write-protected USB stick for the live ISO; separate witnessed media for the signed bundle |
+| Power | UPS sized for the PC, scanner, display, and printer |
+| OS media | Write-protected USB stick for the live ISO |
+| Election Day data | Optional second USB stick, or second partition, labeled `RBO_DATA` |
+| Export media | Separate witnessed media for the signed bundle |
 | Network | None. Unplug Ethernet. Disable Wi-Fi, Bluetooth, and remote-management firmware |
 
 The live image omits NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, and
@@ -64,13 +72,16 @@ large touch targets and suppresses long-press context menus. The workflow is
 tap-only: election and precinct metadata come from the pre-loaded read-only
 election definition, so poll workers never type on the machine.
 
+The default theme is a bright, high-contrast light theme. Poll workers can
+toggle Light / Dark and A- / A+ text size without leaving the tap-only flow.
+
 ## Repository layout
 
 ```
-crypto/          ML-DSA-65 signing, SHA3-256 audit log, offline verifier
-tabulator/       Ballot spec, OMR, scanner, printer, precinct session
+crypto/          ML-DSA-65 signing, SHA3-256 audit log, shuffled CVRs, offline verifier
+tabulator/       Ballot spec, OMR, scanner, printer, precinct session, RBO_DATA helper
 ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS, light theme by default)
-os-build/        Reproducible Debian minbase live-ISO pipeline
+os-build/        Reproducible Debian minbase live-ISO pipeline and RBO_DATA mount notes
 demo/            Non-partisan sample election definition
 tests/           pytest suite and printable test-ballot generator
 ```
@@ -88,19 +99,22 @@ python3 -m venv .venv
 .venv/bin/python -m ui.app
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The kiosk page receives a
+per-boot bearer token automatically; poll workers do not type it.
 
-1. Confirm the integrity and air-gap status bar.
-2. Tap **Open precinct and print zero tape** and review the zero tape.
-3. Attach a SANE USB scanner and click **Scan paper ballot**. If no scanner is
+1. Confirm the integrity, air-gap, and public-key fingerprint status strip.
+2. Tap **Open precinct and print zero tape**. Witnesses compare the full
+   ML-DSA-65 SHA3-256 fingerprint on the tape with the kiosk status strip.
+3. Attach a SANE USB scanner and tap **Scan paper ballot**. If no scanner is
    present, the kiosk reports a hardware error and records no ballot.
-4. Inspect the OMR overlay and the live CVR hash.
-5. Close the precinct, download the signed bundle, and click **Verify bundle**.
+4. Inspect the OMR overlay.
+5. Close the precinct, download the signed bundle, and tap **Verify bundle**.
 
-The same verifier runs offline:
+The same verifier runs offline for a single bundle or a recovery directory:
 
 ```bash
 .venv/bin/python -m crypto.verify_bundle var/session/precinct_bundle.json
+.venv/bin/python -m crypto.verify_bundle /mnt/rbo-data
 ```
 
 Generate a printable test ballot for OMR development or a paper logic-and-accuracy
@@ -110,17 +124,71 @@ test. This helper is confined to `tests/` and is excluded from the live OS:
 .venv/bin/python tests/generate_ballot.py --out /tmp/ballot.png
 ```
 
+## Ballot secrecy
+
+The SHA3-256 hash-chained audit log records system and session events only:
+precinct open, zero tape printed, hardware errors, batch checkpoint written,
+and precinct close.
+
+Cast Vote Records are **not** stored or exported in scan order. Before a batch
+checkpoint or the final bundle is hashed and signed, the kiosk shuffles the
+CVR list with `secrets.SystemRandom().shuffle(...)`. Exported CVRs omit
+per-ballot timestamps, sequential scan numbers, and `prev_hash` links. An
+observer who notes voter arrival order therefore cannot map a published CVR
+back to a voter.
+
+## Public-key witnessing
+
+At precinct open the kiosk generates an ephemeral ML-DSA-65 keypair. The
+secret key stays in process memory and is never written to disk. The full
+SHA3-256 fingerprint of the public key is printed prominently on the opening
+zero tape beside bipartisan witness signature lines, repeated on the closing
+tally tape, and shown in the kiosk status strip. Witnesses compare those
+three copies so the RAM keypair is bound out-of-band to the physical machine.
+
+## Power-loss recovery
+
+Use a UPS plus two sticks, or one dual-partition stick:
+
+| Volume | Role |
+| --- | --- |
+| Write-protected OS stick / boot partition | Read-only live image |
+| Writable `RBO_DATA` stick or data partition | Signed batch checkpoints |
+
+Set `RBO_DATA_DIR`, or insert media labeled `RBO_DATA`. The live image mounts
+**only** that label at `/mnt/rbo-data` and leaves random USB storage
+unmounted. See [os-build/RBO_DATA.md](os-build/RBO_DATA.md).
+
+Every `RBO_BATCH_SIZE` ballots (default 25) the kiosk writes an fsync-flushed,
+ML-DSA-65-signed, shuffled checkpoint (`batch_0001.json`, `batch_0002.json`,
+…) under `part_XX/` on `RBO_DATA`. If power drops mid-day, completed batches
+remain cryptographically verifiable as Part 1 under the morning's witnessed
+keypair. After reboot the kiosk starts clean with a **new** ephemeral keypair
+and a new witnessed zero tape as Part 2. Ballots scanned after the last
+completed checkpoint must be rescanned; paper remains the source of truth.
+
+## Localhost API hardening
+
+FastAPI/uvicorn binds only to `127.0.0.1`. The kiosk rejects any `Host`
+header other than `127.0.0.1:8080` or `localhost:8080`, disables CORS, and
+requires a per-boot bearer token generated with `secrets.token_urlsafe(32)`.
+The token is injected into the kiosk page so the Chromium session stays
+tap-only and seamless. Unauthenticated local scripts cannot trigger
+tabulator actions.
+
 ## Reproducible ISO build
 
 The image builder uses Debian `minbase`, a pinned package list, and
-`SOURCE_DATE_EPOCH`.
+`SOURCE_DATE_EPOCH`. `debootstrap --variant=minbase` does not pre-create
+`/etc/modprobe.d/`, so the builder installs the network-module blacklist with
+`install -D`.
 
 ```bash
 sudo apt-get install debootstrap squashfs-tools xorriso
 sudo SOURCE_DATE_EPOCH=1767225600 MIRROR=https://snapshot.debian.org/archive/debian/20250601T000000Z/ \
   os-build/build-iso.sh
 os-build/verify-image.sh --policy
-os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.0-amd64.iso
+os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.1-amd64.iso
 ```
 
 The live image copies only the production runtime. `tests/`, printable
@@ -142,36 +210,40 @@ os-build/verify-image.sh --policy
 ## Post-quantum verification workflow
 
 1. At precinct open, the kiosk generates an ML-DSA-65 keypair. The secret key
-   stays in process memory and is never written into the export bundle.
-2. Each scan appends a CVR and an audit event. Every record stores `prev_hash`
-   and a SHA3-256 `hash` of its canonical JSON.
-3. At precinct close, the kiosk canonicalizes the payload (election metadata,
-   contests, audit log, CVRs, and tally), hashes it with SHA3-256, and signs
-   those bytes with ML-DSA-65 using context `republic-ballot-os-v0.1.0`.
+   stays in process memory and is never written into the export bundle or
+   onto `RBO_DATA`.
+2. System events append to the SHA3-256 audit hash chain. CVRs stay in RAM
+   until they are shuffled for a batch checkpoint or the closing bundle.
+3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
+   payload (election metadata, contests, audit log, shuffled CVRs, and tally),
+   hashes it with SHA3-256, and signs those bytes with ML-DSA-65 using
+   context `republic-ballot-os-v0.1.1`.
 4. An auditor on a separate offline machine runs:
 
 ```bash
 python -m crypto.verify_bundle precinct_bundle.json
+python -m crypto.verify_bundle /path/to/RBO_DATA
 ```
 
 The verifier checks, in order:
 
-- bundle format and algorithm identifier
+- bundle or checkpoint format and algorithm identifier
 - payload SHA3-256
 - ML-DSA-65 signature and public-key fingerprint
-- audit-log hash chain
-- CVR hash chain
+- audit-log hash chain (session bundles)
+- shuffled CVR content hashes, with order-revealing fields rejected
 - recomputed tally versus the declared tally
+- for recovery directories: per-part status and combined verified totals
 
-Any edited total, swapped CVR, broken chain link, or altered signature fails
-verification.
+Any edited total, swapped CVR, restored scan-order metadata, broken audit
+link, or altered signature fails verification.
 
 FIPS 204 sizes used by this implementation: public key 1952 bytes, secret key
 4032 bytes, signature 3309 bytes.
 
-The signing library in v0.1.0 is the pure-Python `dilithium-py` package so the
-path is easy to install and audit. It is an educational implementation and is
-not constant-time. Production deployments should substitute a validated
+The signing library is the pure-Python `dilithium-py` package so the path is
+easy to install and audit. It is an educational implementation and is not
+constant-time. Production deployments should substitute a validated
 ML-DSA-65 implementation that keeps the same bundle format.
 
 ## OMR rules

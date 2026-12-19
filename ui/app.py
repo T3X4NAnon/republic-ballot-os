@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -19,8 +21,16 @@ STATIC = Path(__file__).resolve().parent / "static"
 WORK = ROOT / "var" / "session"
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
+KIOSK_TOKEN = secrets.token_urlsafe(32)
+KIOSK_VERSION = "0.1.1"
 
-app = FastAPI(title="Republic Ballot OS Kiosk", docs_url=None, redoc_url=None)
+app = FastAPI(
+    title="Republic Ballot OS Kiosk",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 session = PrecinctSession(work_dir=WORK)
 
@@ -30,23 +40,53 @@ class VerifyRequest(BaseModel):
 
 
 @app.middleware("http")
-async def localhost_only(request: Request, call_next):
-    host = request.client.host if request.client else ""
-    if host not in LOOPBACK_HOSTS:
+async def harden_localhost(request: Request, call_next):
+    host_header = request.headers.get("host", "")
+    if host_header not in ALLOWED_HOST_HEADERS:
+        return JSONResponse({"error": "invalid Host header"}, status_code=403)
+
+    client_host = request.client.host if request.client else ""
+    if client_host not in LOOPBACK_HOSTS:
         return JSONResponse({"error": "kiosk accepts localhost connections only"}, status_code=403)
-    return await call_next(request)
+
+    if request.method == "OPTIONS":
+        return JSONResponse({"error": "CORS is disabled"}, status_code=405)
+
+    if request.url.path.startswith("/api/"):
+        if not _token_ok(request):
+            return JSONResponse({"error": "kiosk token required"}, status_code=401)
+
+    response = await call_next(request)
+    if "access-control-allow-origin" in response.headers:
+        del response.headers["access-control-allow-origin"]
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _token_ok(request: Request) -> bool:
+    authorization = request.headers.get("authorization", "")
+    header_token = request.headers.get("x-rbo-kiosk-token", "")
+    expected = f"Bearer {KIOSK_TOKEN}"
+    if authorization and hmac.compare_digest(authorization, expected):
+        return True
+    if header_token and hmac.compare_digest(header_token, KIOSK_TOKEN):
+        return True
+    return False
 
 
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+def index() -> HTMLResponse:
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = html.replace("{{RBO_KIOSK_TOKEN}}", KIOSK_TOKEN)
+    return HTMLResponse(html)
 
 
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
     return {
         "product": "Republic Ballot OS",
-        "version": "0.1.0",
+        "version": KIOSK_VERSION,
         "integrity": integrity_report(),
         "airgap": airgap_report(),
         "session": session.snapshot(),
@@ -75,7 +115,6 @@ def api_scan() -> dict[str, Any]:
         "raw_image_url": f"/api/ballots/{ballot['ballot_id']}/image",
         "image_sha3_256": ballot["image_sha3_256"],
         "cvr_hash": ballot["cvr"]["hash"],
-        "cvr_prev_hash": ballot["cvr"]["prev_hash"],
         "interpretation": ballot["interpretation"],
         "audit_line": ballot["audit_line"],
         "session": session.snapshot(),
