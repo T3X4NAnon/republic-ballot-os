@@ -26,7 +26,7 @@ from tabulator.printer import (
     emit_receipt,
     opening_zero_tape,
 )
-from tabulator.scanner import DemoScanner, SaneScanner, ScannerError, detect_scanner_mode
+from tabulator.scanner import SaneScanner, detect_scanner_mode
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SPEC = ROOT / "demo" / "sample_election.json"
@@ -58,7 +58,6 @@ class PrecinctSession:
         self.zero_tape = ""
         self.closing_tape = ""
         self.bundle: dict[str, Any] | None = None
-        self.demo_scanner = DemoScanner(self.spec)
         self.opened_at: str | None = None
         self.closed_at: str | None = None
 
@@ -83,20 +82,13 @@ class PrecinctSession:
         emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
         return self.snapshot()
 
-    def scan_ballot(self, mode: str | None = None) -> dict[str, Any]:
+    def scan_ballot(self) -> dict[str, Any]:
         if self.state != "open":
             raise SessionError("open the precinct before scanning ballots")
         ballot_id = f"B-{len(self.ballots) + 1:04d}"
         image_path = self.work_dir / f"{ballot_id}.png"
-        scan_mode = mode or detect_scanner_mode()
-        if scan_mode == "sane":
-            try:
-                scan_info = SaneScanner().scan(image_path)
-            except ScannerError:
-                scan_info = self.demo_scanner.scan(image_path)
-                scan_info["fallback"] = "sane-unavailable"
-        else:
-            scan_info = self.demo_scanner.scan(image_path)
+        # Production scanning is physical-only. A missing SANE device fails closed.
+        scan_info = SaneScanner().scan(image_path)
 
         image = Image.open(image_path)
         interpretation = interpret_ballot(image, self.spec)

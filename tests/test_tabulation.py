@@ -1,19 +1,17 @@
-import json
 from copy import deepcopy
-from pathlib import Path
 
 from crypto.verify_bundle import verify_bundle
-from tabulator.generate_ballot import generate_ballot
+from generate_ballot import generate_ballot
 from tabulator.omr import interpret_ballot
+from tabulator.scanner import ScannerError
 
 
-def test_end_to_end_tabulation_and_signed_bundle(session, spec, tmp_path):
+def test_end_to_end_tabulation_and_signed_bundle(session, mock_sane_scanner):
     session.open_precinct()
     assert "Ballots cast .............. 0" in session.zero_tape
 
-    deck = json.loads((Path(__file__).resolve().parents[1] / "demo" / "sample_deck.json").read_text())
-    for item in deck["ballots"]:
-        session.scan_ballot(mode="demo")
+    for _ in range(6):
+        session.scan_ballot()
 
     snapshot = session.close_precinct()
     bundle = session.export_bundle()
@@ -21,7 +19,7 @@ def test_end_to_end_tabulation_and_signed_bundle(session, spec, tmp_path):
     assert report["ok"], report
 
     tally = bundle["payload"]["tally"]
-    # Demo deck: two valid ballots, one undervote, plus overvote/blank/marginal.
+    # Fixture deck: two valid ballots, one undervote, plus overvote/blank/marginal.
     # Blank ballots are accepted as undervotes. Overvote and marginal are held.
     assert tally["ballots_cast"] == 6
     assert tally["ballots_adjudicate"] == 2
@@ -33,9 +31,21 @@ def test_end_to_end_tabulation_and_signed_bundle(session, spec, tmp_path):
     assert (session.work_dir / "closing_tape.txt").exists()
 
 
-def test_tampered_bundle_fails_verification(session):
+def test_scan_without_sane_hardware_fails_closed(session):
     session.open_precinct()
-    session.scan_ballot(mode="demo")
+    try:
+        session.scan_ballot()
+        raised = False
+    except ScannerError as exc:
+        raised = True
+        assert "SANE" in str(exc) or "scanimage" in str(exc)
+    assert raised is True
+    assert session.ballots == []
+
+
+def test_tampered_bundle_fails_verification(session, mock_sane_scanner):
+    session.open_precinct()
+    session.scan_ballot()
     session.close_precinct()
     bundle = deepcopy(session.export_bundle())
     bundle["payload"]["tally"]["ballots_cast"] = 99
@@ -45,9 +55,9 @@ def test_tampered_bundle_fails_verification(session):
     assert names["payload_sha3_256"] is False or names["ml_dsa_65_signature"] is False
 
 
-def test_tampered_cvr_breaks_chain(session):
+def test_tampered_cvr_breaks_chain(session, mock_sane_scanner):
     session.open_precinct()
-    session.scan_ballot(mode="demo")
+    session.scan_ballot()
     session.close_precinct()
     bundle = deepcopy(session.export_bundle())
     bundle["payload"]["cvrs"][0]["cvr"]["contests"]["commissioner"]["selections"] = ["commissioner-c"]

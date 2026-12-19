@@ -6,7 +6,7 @@
   "precinct_id": "PCT-001",
   "precinct_name": "Precinct 001 — Civic Center",
   "ballot_style": "STYLE-A",
-  "notes": "Non-partisan sample ballot for software testing and public demonstration. Candidate names are placeholders.",
+  "notes": "Non-partisan sample ballot definition for software testing and printed logic-and-accuracy ballots. Candidate names are placeholders.",
   "page": {
     "width_px": 850,
     "height_px": 1100,

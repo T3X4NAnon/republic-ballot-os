@@ -13,8 +13,8 @@ chain of custody.
 ## What it does
 
 1. Boots a minimal Debian live image from read-only SquashFS into RAM.
-2. Scans paper ballots with a USB SANE scanner, or runs a built-in demo
-   scanner when no hardware is attached.
+2. Scans hand-marked paper ballots only from a physical USB SANE scanner.
+   If no scanner is attached, scanning fails closed with a hardware error.
 3. Reads fiducial marks and bubble fill ratios with a deterministic OMR engine.
 4. Flags overvotes and marginal marks for bipartisan human adjudication.
 5. Writes Cast Vote Records to a SHA3-256 hash-chained ledger.
@@ -25,7 +25,6 @@ chain of custody.
 ```mermaid
 flowchart LR
   Ballot[Hand-marked paper ballot] --> Scanner[USB SANE scanner]
-  Demo[Demo scanner] --> Scanner
   Scanner --> OMR[Fiducial + OMR engine]
   OMR -->|valid / undervote| CVR[CVR ledger]
   OMR -->|overvote / marginal| Adj[Bipartisan adjudication]
@@ -58,13 +57,15 @@ crypto/          ML-DSA-65 signing, SHA3-256 audit log, offline verifier
 tabulator/       Ballot spec, OMR, scanner, printer, precinct session
 ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS)
 os-build/        Reproducible Debian minbase live-ISO pipeline
-demo/            Non-partisan sample election and demo ballot deck
-tests/           pytest suite
+demo/            Non-partisan sample election definition
+tests/           pytest suite and printable test-ballot generator
 ```
 
-## Quick-start demo
+## Quick-start
 
-The demo runs entirely on localhost and does not require a scanner.
+The kiosk runs on localhost. Production scanning requires a physical SANE USB
+scanner. Unit tests use fixtures under `tests/` only; those helpers are not
+copied into the live OS image.
 
 ```bash
 python3 -m venv .venv
@@ -77,8 +78,8 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
 1. Confirm the integrity and air-gap status bar.
 2. Open the precinct and review the zero tape.
-3. Run **Demo scan** several times. The sample deck includes valid, undervote,
-   overvote, blank, and marginal ballots.
+3. Attach a SANE USB scanner and click **Scan paper ballot**. If no scanner is
+   present, the kiosk reports a hardware error and records no ballot.
 4. Inspect the OMR overlay and the live CVR hash.
 5. Close the precinct, download the signed bundle, and click **Verify bundle**.
 
@@ -88,10 +89,11 @@ The same verifier runs offline:
 .venv/bin/python -m crypto.verify_bundle var/session/precinct_bundle.json
 ```
 
-Generate a single test ballot:
+Generate a printable test ballot for OMR development or a paper logic-and-accuracy
+test. This helper is confined to `tests/` and is excluded from the live OS:
 
 ```bash
-.venv/bin/python -m tabulator.generate_ballot --out /tmp/ballot.png
+.venv/bin/python tests/generate_ballot.py --out /tmp/ballot.png
 ```
 
 ## Reproducible ISO build
@@ -106,6 +108,11 @@ sudo SOURCE_DATE_EPOCH=1767225600 MIRROR=https://snapshot.debian.org/archive/deb
 os-build/verify-image.sh --policy
 os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.0-amd64.iso
 ```
+
+The live image copies only the production runtime. `tests/`, printable
+ballot-generator helpers, and any simulated scanner are excluded from the
+SquashFS root. `verify-image.sh --policy` fails if demo or synthetic ballot
+injection code appears in `ui/` or `tabulator/scanner.py`.
 
 `build-iso.sh` writes `SHA256SUMS` and `SHA3-256SUMS` next to the ISO.
 Two builds from the same tree, mirror snapshot, and epoch are intended to

@@ -58,6 +58,27 @@ policy_check() {
     fi
   done
 
+  echo "==> checking production runtime has no demo or synthetic ballot injection"
+  if [[ -e "${ROOT}/tabulator/generate_ballot.py" ]]; then
+    echo "FORBIDDEN: tabulator/generate_ballot.py must not exist in production code" >&2
+    failed=1
+  fi
+  if [[ ! -f "${ROOT}/tests/generate_ballot.py" ]]; then
+    echo "MISSING: tests/generate_ballot.py test helper" >&2
+    failed=1
+  fi
+  if grep -RInE 'DemoScanner|generate_ballot|sample_deck|Demo scan|mode.: .demo' \
+    "${ROOT}/ui" \
+    "${ROOT}/tabulator/scanner.py" \
+    "${ROOT}/tabulator/session.py"; then
+    echo "FORBIDDEN: demo/simulated scanner or synthetic ballot injection in production runtime" >&2
+    failed=1
+  fi
+  if ! grep -q 'tests/' "${BUILD_DIR}/build-iso.sh" || ! grep -q 'generate_ballot' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must explicitly exclude tests/ and ballot-generator helpers" >&2
+    failed=1
+  fi
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1
@@ -111,6 +132,20 @@ inspect_squashfs() {
   done
   if [[ ! -f "${tmp}/root/etc/modprobe.d/no-network.conf" ]]; then
     echo "image is missing /etc/modprobe.d/no-network.conf" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  app="${tmp}/root/opt/republic-ballot-os"
+  for forbidden in tests tools tabulator/generate_ballot.py demo/sample_deck.json; do
+    if [[ -e "${app}/${forbidden}" ]]; then
+      echo "live image contains forbidden path: ${forbidden}" >&2
+      rm -rf "${tmp}"
+      exit 1
+    fi
+  done
+  if grep -RInE 'DemoScanner|generate_ballot|sample_deck|Demo scan' \
+    "${app}/ui" "${app}/tabulator/scanner.py" "${app}/tabulator/session.py"; then
+    echo "live image contains simulated scanner or synthetic ballot injection code" >&2
     rm -rf "${tmp}"
     exit 1
   fi

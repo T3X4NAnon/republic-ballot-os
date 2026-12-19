@@ -9,8 +9,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
+from tabulator.scanner import ScannerError
 from tabulator.session import PrecinctSession, SessionError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,10 +23,6 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 app = FastAPI(title="Republic Ballot OS Kiosk", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 session = PrecinctSession(work_dir=WORK)
-
-
-class ScanRequest(BaseModel):
-    mode: str = Field(default="demo")
 
 
 class VerifyRequest(BaseModel):
@@ -65,11 +62,13 @@ def api_open() -> dict[str, Any]:
 
 
 @app.post("/api/scan")
-def api_scan(body: ScanRequest) -> dict[str, Any]:
+def api_scan() -> dict[str, Any]:
     try:
-        ballot = session.scan_ballot(mode=body.mode)
+        ballot = session.scan_ballot()
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ScannerError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "ballot_id": ballot["ballot_id"],
         "image_url": f"/api/ballots/{ballot['ballot_id']}/overlay",

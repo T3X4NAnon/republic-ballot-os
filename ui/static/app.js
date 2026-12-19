@@ -35,7 +35,6 @@ function renderStatus(payload) {
   const session = payload.session;
   state.session = session;
   setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
-  document.getElementById("scan-demo-btn").disabled = session.state !== "open";
   document.getElementById("scan-sane-btn").disabled = session.state !== "open";
   document.getElementById("close-btn").disabled = session.state !== "open";
   document.getElementById("verify-btn").disabled = !session.has_bundle;
@@ -110,27 +109,20 @@ document.getElementById("open-btn").addEventListener("click", async () => {
   }
 });
 
-async function scan(mode) {
+async function scan() {
+  const errorBox = document.getElementById("scan-error");
+  errorBox.hidden = true;
   try {
-    const result = await api("/api/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode })
-    });
+    const result = await api("/api/scan", { method: "POST" });
     renderCvr(result);
-    renderStatus({
-      integrity: (await api("/api/status")).integrity,
-      airgap: (await api("/api/status")).airgap,
-      session: result.session
-    });
     await refresh();
   } catch (error) {
-    alert(error.message);
+    errorBox.hidden = false;
+    errorBox.textContent = error.message;
   }
 }
 
-document.getElementById("scan-demo-btn").addEventListener("click", () => scan("demo"));
-document.getElementById("scan-sane-btn").addEventListener("click", () => scan("sane"));
+document.getElementById("scan-sane-btn").addEventListener("click", () => scan());
 
 document.getElementById("close-btn").addEventListener("click", async () => {
   try {

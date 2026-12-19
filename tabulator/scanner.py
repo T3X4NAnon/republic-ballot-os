@@ -1,8 +1,11 @@
-"""USB SANE scanner backend with a built-in demo scanner fallback."""
+"""USB SANE scanner backend for production tabulation.
+
+The live tabulator accepts images only from a physical ``scanimage`` device.
+If no SANE scanner is attached, scanning fails closed with a hardware error.
+"""
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,46 +13,9 @@ from typing import Any
 
 from PIL import Image
 
-from tabulator.generate_ballot import generate_ballot
-
-DEFAULT_DECK = Path(__file__).resolve().parents[1] / "demo" / "sample_deck.json"
-
 
 class ScannerError(RuntimeError):
     """Raised when a physical scan cannot be completed."""
-
-
-class DemoScanner:
-    """Feeds generated sample ballots when no physical scanner is attached."""
-
-    def __init__(self, spec: dict[str, Any], deck_path: str | Path = DEFAULT_DECK) -> None:
-        self.spec = spec
-        deck = json.loads(Path(deck_path).read_text(encoding="utf-8"))
-        self.ballots = deck["ballots"]
-        self._index = 0
-
-    def remaining(self) -> int:
-        return max(len(self.ballots) - self._index, 0)
-
-    def scan(self, output_path: str | Path) -> dict[str, Any]:
-        if self._index >= len(self.ballots):
-            self._index = 0
-        item = self.ballots[self._index]
-        self._index += 1
-        image = generate_ballot(
-            self.spec,
-            item.get("marks", {}),
-            fill_style=item.get("fill_style", "filled"),
-            marginal_contests=item.get("marginal_contests"),
-            output_path=output_path,
-        )
-        return {
-            "mode": "demo",
-            "label": item.get("label", f"demo-{self._index}"),
-            "path": str(output_path),
-            "width": image.width,
-            "height": image.height,
-        }
 
 
 class SaneScanner:
@@ -80,7 +46,9 @@ class SaneScanner:
 
     def scan(self, output_path: str | Path, *, source: str | None = None) -> dict[str, Any]:
         if not self.available():
-            raise ScannerError("scanimage is not installed")
+            raise ScannerError(
+                "scanimage is not installed; attach a SANE USB scanner before scanning ballots"
+            )
         devices = self.list_devices()
         if not devices and self.device is None:
             raise ScannerError("no SANE USB scanner detected")
@@ -118,4 +86,4 @@ def detect_scanner_mode() -> str:
     scanner = SaneScanner()
     if scanner.available() and scanner.list_devices():
         return "sane"
-    return "demo"
+    return "unavailable"

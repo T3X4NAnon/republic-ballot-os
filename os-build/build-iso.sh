@@ -57,12 +57,34 @@ chroot "${CHROOT}" apt-get update
 chroot "${CHROOT}" apt-get install -y --no-install-recommends "${PKGS[@]}"
 
 echo "==> applying hardening overlay"
-install -d "${CHROOT}/opt/republic-ballot-os"
-cp -a "${ROOT}/crypto" "${ROOT}/tabulator" "${ROOT}/ui" "${ROOT}/demo" \
+install -d "${CHROOT}/opt/republic-ballot-os/demo"
+# Production runtime only. tests/, tools/, and ballot-generator helpers stay off the live image.
+cp -a "${ROOT}/crypto" "${ROOT}/tabulator" "${ROOT}/ui" \
   "${ROOT}/requirements.txt" "${ROOT}/pyproject.toml" \
   "${CHROOT}/opt/republic-ballot-os/"
+cp -a "${ROOT}/demo/sample_election.json" "${CHROOT}/opt/republic-ballot-os/demo/"
 cp -a "${BUILD_DIR}/overlay/." "${CHROOT}/"
 cp "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
+
+echo "==> confirming test and ballot-generator helpers are excluded"
+for forbidden in \
+  "${CHROOT}/opt/republic-ballot-os/tests" \
+  "${CHROOT}/opt/republic-ballot-os/tools" \
+  "${CHROOT}/opt/republic-ballot-os/tabulator/generate_ballot.py" \
+  "${CHROOT}/opt/republic-ballot-os/demo/sample_deck.json"
+do
+  if [[ -e "${forbidden}" ]]; then
+    echo "live image must not contain ${forbidden}" >&2
+    exit 1
+  fi
+done
+if grep -RInE 'DemoScanner|generate_ballot|sample_deck' \
+  "${CHROOT}/opt/republic-ballot-os/ui" \
+  "${CHROOT}/opt/republic-ballot-os/tabulator/scanner.py" \
+  "${CHROOT}/opt/republic-ballot-os/tabulator/session.py"; then
+  echo "live image contains simulated scanner or synthetic ballot injection code" >&2
+  exit 1
+fi
 
 # Drop residual network packages if a dependency pulled them in.
 chroot "${CHROOT}" apt-get purge -y network-manager wpasupplicant openssh-server \

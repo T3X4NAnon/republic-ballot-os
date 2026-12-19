@@ -98,6 +98,13 @@ button:disabled {
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
 
+.scan-error {
+  color: #ffc2bb;
+  border: 2px solid var(--bad);
+  padding: 10px 12px;
+  background: #2a1513;
+}
+
 .scan-grid {
   display: grid;
   grid-template-columns: minmax(280px, 420px) 1fr;

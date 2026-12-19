@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate scannable test ballot PNGs with fiducial marks and configurable fills."""
+"""Generate printable test ballot PNGs for unit tests and paper logic tests.
+
+This helper lives under tests/ and is excluded from the live OS image. The
+production tabulator never imports it and never injects synthetic ballots.
+"""
 
 from __future__ import annotations
 
@@ -23,13 +27,7 @@ def generate_ballot(
     marginal_contests: list[str] | None = None,
     output_path: str | Path | None = None,
 ) -> Image.Image:
-    """Render a grayscale ballot image.
-
-    ``marks`` maps contest id to the candidate ids that should be filled.
-    ``fill_style`` is ``filled`` or ``marginal``. Contests listed in
-    ``marginal_contests`` always receive a marginal fill even when the rest of
-    the ballot is fully marked.
-    """
+    """Render a grayscale ballot image for tests or physical paper printing."""
     marks = marks or {}
     marginal_contests = set(marginal_contests or [])
     width = spec["page"]["width_px"]
@@ -89,7 +87,6 @@ def _fill_bubble(draw: ImageDraw.ImageDraw, cx: int, cy: int, radius: int, style
     inset = 3
     box = [cx - radius + inset, cy - radius + inset, cx + radius - inset, cy + radius - inset]
     if style == "marginal":
-        # Mid-gray fill is visible to a human but stays below the firm-mark threshold.
         draw.ellipse(box, fill=150)
         return
     draw.ellipse(box, fill=0)
@@ -106,7 +103,9 @@ def _font(size: int) -> ImageFont.ImageFont:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate a Republic Ballot OS test ballot PNG.")
+    parser = argparse.ArgumentParser(
+        description="Generate a printable Republic Ballot OS test ballot PNG. Not used by the live OS."
+    )
     parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--marks", type=Path, help="JSON object mapping contest id to candidate ids")

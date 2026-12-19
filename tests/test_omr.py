@@ -1,4 +1,4 @@
-from tabulator.generate_ballot import generate_ballot
+from generate_ballot import generate_ballot
 from tabulator.omr import interpret_ballot
 
 

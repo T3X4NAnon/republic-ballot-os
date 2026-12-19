@@ -1,5 +1,5 @@
 {
-  "description": "Deterministic demo deck used when no USB scanner is attached.",
+  "description": "Test-only ballot deck for OMR and tabulation fixtures. Not shipped in the live OS.",
   "ballots": [
     {
       "label": "valid-straight",

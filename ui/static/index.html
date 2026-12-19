@@ -30,11 +30,11 @@
 
     <section class="panel" id="scan-panel">
       <h2>2. Ballot scan</h2>
-      <p>Scan a paper ballot from the USB SANE device, or use the built-in demo scanner when no hardware is attached. Marginal and overvote marks are flagged for bipartisan adjudication.</p>
+      <p>Scan a hand-marked paper ballot from the attached USB SANE scanner. If no scanner is detected, scanning stops with a hardware error. Marginal and overvote marks are flagged for bipartisan adjudication.</p>
       <div class="actions">
-        <button id="scan-demo-btn" type="button" disabled>Demo scan</button>
-        <button id="scan-sane-btn" type="button" disabled>SANE USB scan</button>
+        <button id="scan-sane-btn" type="button" disabled>Scan paper ballot</button>
       </div>
+      <p id="scan-error" class="scan-error" hidden></p>
       <div class="scan-grid">
         <figure>
           <img id="ballot-image" alt="Scanned ballot with OMR overlay" hidden>

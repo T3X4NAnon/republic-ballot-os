@@ -27,6 +27,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Silent alteration of a CVR, tally, or audit-log record
 - Forgery of a precinct bundle signature
 - Accidental counting of overvotes or marginal marks
+- Injection of synthetic or simulated ballots into the precinct tally
 - Boot of a writable or networked system that can exfiltrate ballot images
 - Verification of a bundle on a separate offline workstation
 
@@ -48,6 +49,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 | Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle |
 | Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan human adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
+| Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
 
 The pure-Python `dilithium-py` implementation is used so any auditor can install
 and read the signing path. It is not constant-time. A deploying jurisdiction
@@ -88,6 +90,8 @@ the results on the opening zero tape envelope.
 - [ ] `ip link` shows only `lo`, or networking tools are absent
 - [ ] NetworkManager, wpa_supplicant, sshd, and bluetoothd are not installed
 - [ ] Kiosk UI is reachable only at `http://127.0.0.1:8080`
+- [ ] The scan screen offers only **Scan paper ballot**; no demo or simulated scan control is present
+- [ ] A scan with no SANE USB scanner attached fails with a hardware error and records no CVR
 - [ ] Status bar SHA3-256 self-check matches the expected application digest
 - [ ] Opening zero tape shows every contest at zero
 - [ ] Two witnesses sign the zero tape

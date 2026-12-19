@@ -16,6 +16,8 @@ def test_index_and_static_assets_are_offline():
     assert "Precinct Tabulator" in home.text
     assert "cdn." not in home.text
     assert "https://" not in home.text
+    assert "Demo scan" not in home.text
+    assert "Scan paper ballot" in home.text
     assert 'id="export-link"' in home.text
     assert "hidden" in home.text
     css = client.get("/static/app.css")
@@ -25,6 +27,7 @@ def test_index_and_static_assets_are_offline():
     assert "[hidden]" in css.text
     assert "http://" not in css.text
     assert "https://" not in js.text
+    assert "demo" not in js.text.lower()
 
 
 def test_status_reports_integrity_and_airgap():
@@ -35,14 +38,15 @@ def test_status_reports_integrity_and_airgap():
     assert len(payload["integrity"]["root_sha3_256"]) == 64
     assert "interfaces" in payload["airgap"]
     assert payload["session"]["state"] == "closed"
+    assert payload["session"]["scanner_mode"] in {"sane", "unavailable"}
 
 
-def test_kiosk_open_scan_close_verify_flow():
+def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
     opened = client.post("/api/open")
     assert opened.status_code == 200
     assert opened.json()["state"] == "open"
 
-    scan = client.post("/api/scan", json={"mode": "demo"})
+    scan = client.post("/api/scan")
     assert scan.status_code == 200
     body = scan.json()
     assert body["ballot_id"] == "B-0001"
@@ -71,5 +75,13 @@ def test_kiosk_open_scan_close_verify_flow():
 
 
 def test_scan_before_open_is_rejected():
-    response = client.post("/api/scan", json={"mode": "demo"})
+    response = client.post("/api/scan")
     assert response.status_code == 409
+
+
+def test_scan_without_hardware_returns_error():
+    opened = client.post("/api/open")
+    assert opened.status_code == 200
+    response = client.post("/api/scan")
+    assert response.status_code == 503
+    assert "SANE" in response.json()["detail"] or "scanimage" in response.json()["detail"]

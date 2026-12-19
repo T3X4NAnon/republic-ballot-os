@@ -19,3 +19,18 @@ def test_packages_list_omits_network_stack():
     text = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
     for forbidden in ("network-manager", "wpasupplicant", "openssh-server", "bluez"):
         assert forbidden not in text
+
+
+def test_production_runtime_has_no_simulated_scanner():
+    scanner = (ROOT / "tabulator" / "scanner.py").read_text(encoding="utf-8")
+    session = (ROOT / "tabulator" / "session.py").read_text(encoding="utf-8")
+    ui_files = list((ROOT / "ui").rglob("*"))
+    ui_text = "\n".join(
+        path.read_text(encoding="utf-8") for path in ui_files if path.is_file() and path.suffix in {".py", ".js", ".html"}
+    )
+    for blob in (scanner, session, ui_text):
+        assert "DemoScanner" not in blob
+        assert "generate_ballot" not in blob
+        assert "sample_deck" not in blob
+    assert not (ROOT / "tabulator" / "generate_ballot.py").exists()
+    assert (ROOT / "tests" / "generate_ballot.py").exists()
