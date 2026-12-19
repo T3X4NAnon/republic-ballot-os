@@ -55,3 +55,37 @@ def test_index_injects_token_without_text_input():
     assert home.status_code == 200
     assert KIOSK_TOKEN in home.text
     assert "<input" not in home.text
+
+
+def test_cross_site_fetch_and_foreign_origin_are_rejected():
+    client = TestClient(app, base_url="http://127.0.0.1:8080")
+    cross_page = client.get("/", headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross_page.status_code == 403
+
+    cross_api = client.get(
+        "/api/status",
+        headers={
+            "Authorization": f"Bearer {KIOSK_TOKEN}",
+            "Sec-Fetch-Site": "cross-site",
+        },
+    )
+    assert cross_api.status_code == 403
+
+    same_origin = client.get(
+        "/api/status",
+        headers={
+            "Authorization": f"Bearer {KIOSK_TOKEN}",
+            "Sec-Fetch-Site": "same-origin",
+            "Origin": "http://127.0.0.1:8080",
+        },
+    )
+    assert same_origin.status_code == 200
+
+    foreign_origin = client.get(
+        "/api/status",
+        headers={
+            "Authorization": f"Bearer {KIOSK_TOKEN}",
+            "Origin": "http://evil.example",
+        },
+    )
+    assert foreign_origin.status_code == 403

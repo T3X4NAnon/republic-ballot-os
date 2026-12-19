@@ -144,26 +144,65 @@ function renderStatus(payload) {
   renderTally(session.tally);
 }
 
+function appendCell(row, text, className) {
+  const cell = document.createElement("td");
+  if (className) {
+    cell.className = className;
+  }
+  cell.textContent = text == null ? "" : String(text);
+  row.appendChild(cell);
+  return cell;
+}
+
 function renderTally(tally) {
   if (!tally || !tally.contests) {
     return;
   }
-  const parts = [
-    "<p>Ballots cast: " + tally.ballots_cast +
-      " · accepted: " + tally.ballots_accepted +
-      " · held for adjudication: " + tally.ballots_adjudicate + "</p>"
-  ];
+  const root = document.getElementById("tally-view");
+  root.replaceChildren();
+
+  const summary = document.createElement("p");
+  summary.textContent =
+    "Ballots cast: " + tally.ballots_cast +
+    " · accepted: " + tally.ballots_accepted +
+    " · held for adjudication: " + tally.ballots_adjudicate;
+  root.appendChild(summary);
+
   for (const contest of Object.values(tally.contests)) {
-    parts.push("<h3>" + contest.title + "</h3><table><thead><tr><th>Choice</th><th>Votes</th></tr></thead><tbody>");
-    for (const [candidateId, count] of Object.entries(contest.candidates)) {
-      const label = (contest.candidate_names && contest.candidate_names[candidateId]) || candidateId;
-      parts.push("<tr><td class=\"candidate-name\">" + label + "</td><td class=\"vote-count\">" + count + "</td></tr>");
+    const heading = document.createElement("h3");
+    heading.textContent = contest.title == null ? "" : String(contest.title);
+    root.appendChild(heading);
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    for (const label of ["Choice", "Votes"]) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      headerRow.appendChild(th);
     }
-    parts.push("<tr><td>Undervotes</td><td class=\"vote-count\">" + contest.undervotes + "</td></tr>");
-    parts.push("<tr><td>Overvotes</td><td class=\"vote-count\">" + contest.overvotes + "</td></tr>");
-    parts.push("</tbody></table>");
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const [candidateId, count] of Object.entries(contest.candidates || {})) {
+      const label = (contest.candidate_names && contest.candidate_names[candidateId]) || candidateId;
+      const row = document.createElement("tr");
+      appendCell(row, label, "candidate-name");
+      appendCell(row, count, "vote-count");
+      tbody.appendChild(row);
+    }
+    const undervoteRow = document.createElement("tr");
+    appendCell(undervoteRow, "Undervotes");
+    appendCell(undervoteRow, contest.undervotes, "vote-count");
+    tbody.appendChild(undervoteRow);
+    const overvoteRow = document.createElement("tr");
+    appendCell(overvoteRow, "Overvotes");
+    appendCell(overvoteRow, contest.overvotes, "vote-count");
+    tbody.appendChild(overvoteRow);
+    table.appendChild(tbody);
+    root.appendChild(table);
   }
-  document.getElementById("tally-view").innerHTML = parts.join("");
 }
 
 async function renderCvr(scan) {

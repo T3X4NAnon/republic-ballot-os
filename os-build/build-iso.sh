@@ -10,7 +10,15 @@ CHROOT="${WORK_DIR}/chroot"
 PACKAGES="${BUILD_DIR}/packages.list"
 ARCH="${ARCH:-amd64}"
 SUITE="${SUITE:-bookworm}"
-MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/20250601T000000Z/}"
+# Verified snapshot.debian.org timestamps from 2026-12-19. Bookworm LTS CUPS
+# updates live in debian-security, not the main debian archive: the 2026-12-19
+# debian snapshot still ships cups 2.4.2-3+deb12u9, while debian-security
+# 20261219T173317Z ships cups 2.4.2-3+deb12u11 (>= DLA-4952-1 2.4.2-3+deb12u10).
+SNAPSHOT_STAMP="${SNAPSHOT_STAMP:-20261219T143539Z}"
+SECURITY_SNAPSHOT_STAMP="${SECURITY_SNAPSHOT_STAMP:-20261219T173317Z}"
+MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/${SNAPSHOT_STAMP}/}"
+SECURITY_MIRROR="${SECURITY_MIRROR:-https://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT_STAMP}/}"
+CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
 IMAGE_NAME="republic-ballot-os-0.1.2-${ARCH}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
@@ -62,8 +70,31 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# debootstrap only records the main debian snapshot. Bookworm LTS security
+# updates, including cups >= ${CUPS_VERSION_FLOOR}, come from debian-security.
+# Snapshot Release files are historical, so Valid-Until checks stay disabled.
+install -D -m 0644 /dev/stdin "${CHROOT}/etc/apt/sources.list" <<EOF
+deb [check-valid-until=no] ${MIRROR} ${SUITE} main
+deb [check-valid-until=no] ${SECURITY_MIRROR} ${SUITE}-security main
+EOF
+install -D -m 0644 /dev/stdin "${CHROOT}/etc/apt/apt.conf.d/99-rbo-snapshot" <<'EOF'
+Acquire::Check-Valid-Until "false";
+EOF
+
 chroot "${CHROOT}" apt-get update
 chroot "${CHROOT}" apt-get install -y --no-install-recommends "${PKGS[@]}"
+
+# dpkg-query format strings must stay single-quoted so the shell does not expand them.
+# shellcheck disable=SC2016
+if chroot "${CHROOT}" dpkg-query -W -f='${Status}\n' cups 2>/dev/null | grep -q 'install ok installed'; then
+  # shellcheck disable=SC2016
+  cups_version="$(chroot "${CHROOT}" dpkg-query -W -f='${Version}\n' cups)"
+  if ! dpkg --compare-versions "${cups_version}" ge "${CUPS_VERSION_FLOOR}"; then
+    echo "live image cups ${cups_version} is older than ${CUPS_VERSION_FLOOR}" >&2
+    exit 1
+  fi
+  echo "installed cups ${cups_version} (>= ${CUPS_VERSION_FLOOR})"
+fi
 
 echo "==> installing liboqs runtime shared library into the chroot"
 install -d "${CHROOT}/usr/local/lib"
