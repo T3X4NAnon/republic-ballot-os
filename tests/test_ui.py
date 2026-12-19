@@ -27,6 +27,11 @@ def test_index_and_static_assets_are_offline():
     assert "A-" in home.text
     assert "A+" in home.text
     assert 'data-text-size="normal"' in home.text
+    assert 'id="election-meta"' in home.text
+    assert "<input" not in home.text
+    assert 'id="osk"' not in home.text
+    assert "keyboard-toggle" not in home.text
+    assert "On-screen keyboard" not in home.text
     css = client.get("/static/app.css")
     js = client.get("/static/app.js")
     assert css.status_code == 200
@@ -39,6 +44,12 @@ def test_index_and_static_assets_are_offline():
     assert "rbo-kiosk-text-size" in js.text
     assert "font-size: 22px;" in css.text
     assert ".vote-count" in css.text
+    assert "touch-action: manipulation" in css.text
+    assert "user-select: none" in css.text
+    assert "min-height: 56px" in css.text
+    assert "contextmenu" in js.text
+    assert "insertIntoTarget" not in js.text
+    assert "keyboard-toggle" not in js.text
     assert "http://" not in css.text
     assert "https://" not in js.text
     assert "demo" not in js.text.lower()

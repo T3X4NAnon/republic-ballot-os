@@ -116,9 +116,17 @@ ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
 EOF
 cat > "${CHROOT}/root/.xinitrc" <<'EOF'
 #!/bin/sh
+# Touchscreen kiosk session: keep the panel awake and hide the pointer.
+xset s off
+xset -dpms
+xset s noblank
+unclutter -idle 0.5 -root &
 openbox &
 sleep 1
 chromium --kiosk --no-first-run --disable-translate --disable-sync \
+  --touch-events=enabled --disable-pinch --overscroll-history-navigation=0 \
+  --noerrdialogs --disable-infobars --disable-session-crashed-bubble \
+  --check-for-update-interval=31536000 \
   --user-data-dir=/tmp/rbo-kiosk http://127.0.0.1:8080
 EOF
 chmod 755 "${CHROOT}/root/.xinitrc"

@@ -42,6 +42,7 @@ flowchart LR
 | --- | --- |
 | Tabulator PC | Commodity x86_64 desktop or mini-PC, preferably assembled in the United States, 4 GB RAM minimum, USB 3 ports |
 | Scanner | USB SANE-compatible flatbed **or** high-speed duplex ADF sheet-fed scanner |
+| Display | USB or HDMI touchscreen kiosk panel, or a conventional monitor with a mouse |
 | Printer | CUPS-supported laser printer or USB/serial thermal receipt printer |
 | Media | Write-protected USB stick for the live ISO; separate witnessed media for the signed bundle |
 | Network | None. Unplug Ethernet. Disable Wi-Fi, Bluetooth, and remote-management firmware |
@@ -49,6 +50,19 @@ flowchart LR
 The live image omits NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, and
 wireless firmware. Kernel network modules are blacklisted in
 `os-build/modprobe.d/no-network.conf`.
+
+## Touchscreen kiosk
+
+The live image includes `xserver-xorg-input-libinput` for modern capacitive
+panels and `xserver-xorg-input-evdev` for older resistive or USB kiosk screens.
+`unclutter` hides the pointer, and `.xinitrc` disables screen blanking and DPMS
+so the display stays awake through election day.
+
+Chromium launches with touch events enabled and pinch-zoom, overscroll
+navigation, error dialogs, and update checks turned off. The kiosk UI uses
+large touch targets and suppresses long-press context menus. The workflow is
+tap-only: election and precinct metadata come from the pre-loaded read-only
+election definition, so poll workers never type on the machine.
 
 ## Repository layout
 
@@ -77,7 +91,7 @@ python3 -m venv .venv
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
 1. Confirm the integrity and air-gap status bar.
-2. Open the precinct and review the zero tape.
+2. Tap **Open precinct and print zero tape** and review the zero tape.
 3. Attach a SANE USB scanner and click **Scan paper ballot**. If no scanner is
    present, the kiosk reports a hardware error and records no ballot.
 4. Inspect the OMR overlay and the live CVR hash.

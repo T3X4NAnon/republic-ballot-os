@@ -47,6 +47,16 @@
 
 * { box-sizing: border-box; }
 
+html, body {
+  touch-action: manipulation;
+}
+
+button, .button, .theme-toggle, .size-btn, label {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 html {
   font-size: 22px;
 }
@@ -119,8 +129,8 @@ h3 { font-size: 1.15rem; }
   background: var(--secondary);
   color: var(--secondary-ink);
   border: 2px solid var(--line);
-  min-height: 48px;
-  min-width: 48px;
+  min-height: 56px;
+  min-width: 56px;
   padding: 8px 14px;
   font-size: 0.86rem;
 }
@@ -137,6 +147,15 @@ h3 { font-size: 1.15rem; }
   color: var(--ink);
   min-width: 7.5rem;
   text-align: center;
+}
+
+.election-meta {
+  margin: 12px 0 16px;
+  padding: 12px 14px;
+  border: 2px solid var(--line);
+  background: var(--tape);
+  color: var(--ink);
+  font-weight: 700;
 }
 
 .panel {

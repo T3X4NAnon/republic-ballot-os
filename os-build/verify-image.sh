@@ -43,7 +43,9 @@ policy_check() {
   done
 
   echo "==> checking required offline packages"
-  for pkg in sane-utils libsane1 cups ipp-usb live-boot python3; do
+  for pkg in sane-utils libsane1 cups ipp-usb live-boot python3 \
+    xserver-xorg xserver-xorg-input-libinput xserver-xorg-input-evdev \
+    x11-xserver-utils unclutter; do
     if ! grep -Eiq "^${pkg}$" "${PACKAGES}"; then
       echo "MISSING required package: ${pkg}" >&2
       failed=1
@@ -76,6 +78,37 @@ policy_check() {
   fi
   if ! grep -q 'tests/' "${BUILD_DIR}/build-iso.sh" || ! grep -q 'generate_ballot' "${BUILD_DIR}/build-iso.sh"; then
     echo "MISSING: build-iso.sh must explicitly exclude tests/ and ballot-generator helpers" >&2
+    failed=1
+  fi
+
+  echo "==> checking touchscreen kiosk hardening"
+  for token in \
+    'xset s off' \
+    'xset -dpms' \
+    'xset s noblank' \
+    '--touch-events=enabled' \
+    '--disable-pinch' \
+    '--overscroll-history-navigation=0' \
+    '--noerrdialogs' \
+    '--disable-infobars' \
+    '--disable-session-crashed-bubble' \
+    '--check-for-update-interval=31536000'
+  do
+    if ! grep -Fq -- "${token}" "${BUILD_DIR}/build-iso.sh"; then
+      echo "MISSING touch-kiosk flag: ${token}" >&2
+      failed=1
+    fi
+  done
+  if ! grep -q 'touch-action: manipulation' "${ROOT}/ui/static/app.css"; then
+    echo "MISSING touch-action: manipulation in kiosk CSS" >&2
+    failed=1
+  fi
+  if ! grep -q 'user-select: none' "${ROOT}/ui/static/app.css"; then
+    echo "MISSING user-select: none on kiosk controls" >&2
+    failed=1
+  fi
+  if grep -RInE '<input|id="osk"|keyboard-toggle|On-screen keyboard' "${ROOT}/ui"; then
+    echo "FORBIDDEN: kiosk UI must be tap-only with no text inputs or on-screen keyboard" >&2
     failed=1
   fi
 

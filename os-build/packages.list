@@ -15,8 +15,12 @@ busybox
 # Local console and kiosk display
 xserver-xorg
 xserver-xorg-video-all
+xserver-xorg-input-libinput
+xserver-xorg-input-evdev
+x11-xserver-utils
 xinit
 openbox
+unclutter
 chromium
 
 # Optical scanning and paper audit printing

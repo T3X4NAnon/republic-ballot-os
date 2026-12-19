@@ -21,6 +21,32 @@ def test_packages_list_omits_network_stack():
         assert forbidden not in text
 
 
+def test_touchscreen_kiosk_packages_and_xinitrc_flags():
+    packages = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
+    for required in (
+        "xserver-xorg",
+        "xserver-xorg-input-libinput",
+        "xserver-xorg-input-evdev",
+        "x11-xserver-utils",
+        "unclutter",
+    ):
+        assert required in packages
+    xinitrc = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    for flag in (
+        "xset s off",
+        "xset -dpms",
+        "xset s noblank",
+        "--touch-events=enabled",
+        "--disable-pinch",
+        "--overscroll-history-navigation=0",
+        "--noerrdialogs",
+        "--disable-infobars",
+        "--disable-session-crashed-bubble",
+        "--check-for-update-interval=31536000",
+    ):
+        assert flag in xinitrc
+
+
 def test_production_runtime_has_no_simulated_scanner():
     scanner = (ROOT / "tabulator" / "scanner.py").read_text(encoding="utf-8")
     session = (ROOT / "tabulator" / "session.py").read_text(encoding="utf-8")

@@ -66,6 +66,10 @@ applyTextSize(currentTextSize());
 document.getElementById("text-smaller").addEventListener("click", () => shiftTextSize(-1));
 document.getElementById("text-larger").addEventListener("click", () => shiftTextSize(1));
 
+document.addEventListener("contextmenu", (event) => {
+  event.preventDefault();
+});
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const contentType = response.headers.get("content-type") || "";
@@ -98,6 +102,10 @@ function renderStatus(payload) {
   );
   const session = payload.session;
   state.session = session;
+  const meta = document.getElementById("election-meta");
+  if (meta) {
+    meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
+  }
   setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
   document.getElementById("scan-sane-btn").disabled = session.state !== "open";
   document.getElementById("close-btn").disabled = session.state !== "open";

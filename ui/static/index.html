@@ -2,7 +2,7 @@
 <html lang="en" data-theme="light" data-text-size="normal">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>Republic Ballot OS — Precinct Tabulator</title>
   <link rel="stylesheet" href="/static/app.css">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
@@ -45,6 +45,7 @@
     <section class="panel" id="open-panel">
       <h2>1. Precinct opening / zero tape</h2>
       <p>Open the precinct to generate an ML-DSA-65 keypair, print the zero tape, and start the SHA3-256 audit chain. All contest totals must read zero.</p>
+      <p id="election-meta" class="election-meta">Loading the pre-loaded election definition…</p>
       <button id="open-btn" type="button">Open precinct and print zero tape</button>
       <pre id="zero-tape" class="tape" hidden></pre>
     </section>
