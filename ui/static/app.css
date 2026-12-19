@@ -1,0 +1,142 @@
+:root {
+  --bg: #0e1720;
+  --panel: #172330;
+  --ink: #f4f0e6;
+  --muted: #c5c0b2;
+  --line: #314455;
+  --gold: #d4a017;
+  --ok: #2f9e62;
+  --warn: #d0891a;
+  --bad: #c44536;
+  --tape: #101820;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 18px/1.45 "Liberation Sans", "DejaVu Sans", sans-serif;
+}
+
+.topbar, main, footer {
+  width: min(1180px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px 0 12px;
+  border-bottom: 3px solid var(--gold);
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--gold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 13px;
+}
+
+h1, h2, h3 { margin: 0 0 12px; }
+h1 { font-size: 32px; }
+h2 { font-size: 24px; }
+
+.status-cluster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.pill {
+  border: 2px solid var(--line);
+  padding: 8px 12px;
+  font-size: 14px;
+  background: #101820;
+}
+
+.pill.ok { border-color: var(--ok); color: #b7f0cf; }
+.pill.warn { border-color: var(--warn); color: #ffd89a; }
+.pill.bad { border-color: var(--bad); color: #ffc2bb; }
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin: 20px 0;
+  padding: 20px;
+}
+
+p { color: var(--muted); }
+
+button, .button {
+  appearance: none;
+  border: 0;
+  background: var(--gold);
+  color: #1a1404;
+  font: inherit;
+  font-weight: 700;
+  padding: 12px 16px;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-block;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.button.secondary { background: #d9e4ee; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0; }
+
+.scan-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 420px) 1fr;
+  gap: 20px;
+}
+
+img {
+  width: 100%;
+  background: white;
+  border: 2px solid #d9e4ee;
+}
+
+.tape, .tally {
+  background: var(--tape);
+  border: 1px solid var(--line);
+  padding: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 14px/1.4 "Liberation Mono", "DejaVu Sans Mono", monospace;
+}
+
+.tally table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.tally th, .tally td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+footer {
+  color: var(--muted);
+  padding: 12px 0 32px;
+  font-size: 14px;
+}
+
+@media (max-width: 860px) {
+  .topbar, .scan-grid { display: block; }
+  .status-cluster { margin-top: 16px; }
+}

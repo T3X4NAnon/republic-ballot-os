@@ -1,0 +1,60 @@
+{
+  "description": "Deterministic demo deck used when no USB scanner is attached.",
+  "ballots": [
+    {
+      "label": "valid-straight",
+      "marks": {
+        "commissioner": ["commissioner-a"],
+        "school-board": ["school-b"],
+        "prop-parks": ["prop-parks-yes"],
+        "prop-library": ["prop-library-no"]
+      }
+    },
+    {
+      "label": "valid-alternate",
+      "marks": {
+        "commissioner": ["commissioner-c"],
+        "school-board": ["school-a"],
+        "prop-parks": ["prop-parks-no"],
+        "prop-library": ["prop-library-yes"]
+      }
+    },
+    {
+      "label": "undervote-school-board",
+      "marks": {
+        "commissioner": ["commissioner-b"],
+        "school-board": [],
+        "prop-parks": ["prop-parks-yes"],
+        "prop-library": ["prop-library-yes"]
+      }
+    },
+    {
+      "label": "overvote-commissioner",
+      "marks": {
+        "commissioner": ["commissioner-a", "commissioner-b"],
+        "school-board": ["school-c"],
+        "prop-parks": ["prop-parks-yes"],
+        "prop-library": ["prop-library-no"]
+      }
+    },
+    {
+      "label": "blank-ballot",
+      "marks": {
+        "commissioner": [],
+        "school-board": [],
+        "prop-parks": [],
+        "prop-library": []
+      }
+    },
+    {
+      "label": "marginal-library",
+      "marks": {
+        "commissioner": ["commissioner-a"],
+        "school-board": ["school-b"],
+        "prop-parks": ["prop-parks-yes"],
+        "prop-library": ["prop-library-yes"]
+      },
+      "marginal_contests": ["prop-library"]
+    }
+  ]
+}

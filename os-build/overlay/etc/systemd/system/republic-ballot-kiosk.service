@@ -1,0 +1,19 @@
+[Unit]
+Description=Republic Ballot OS localhost kiosk tabulator
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/republic-ballot-os
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/republic-ballot-os/.venv/bin/python -m ui.app
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateNetwork=no
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

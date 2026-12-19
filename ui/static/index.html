@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Republic Ballot OS — Precinct Tabulator</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">Republic Ballot OS v0.1.0</p>
+      <h1>Precinct Tabulator</h1>
+    </div>
+    <div class="status-cluster">
+      <div id="integrity-pill" class="pill">Integrity: checking…</div>
+      <div id="airgap-pill" class="pill">Air-gap: checking…</div>
+      <div id="session-pill" class="pill">Precinct: closed</div>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel" id="open-panel">
+      <h2>1. Precinct opening / zero tape</h2>
+      <p>Open the precinct to generate an ML-DSA-65 keypair, print the zero tape, and start the SHA3-256 audit chain. All contest totals must read zero.</p>
+      <button id="open-btn" type="button">Open precinct and print zero tape</button>
+      <pre id="zero-tape" class="tape" hidden></pre>
+    </section>
+
+    <section class="panel" id="scan-panel">
+      <h2>2. Ballot scan</h2>
+      <p>Scan a paper ballot from the USB SANE device, or use the built-in demo scanner when no hardware is attached. Marginal and overvote marks are flagged for bipartisan adjudication.</p>
+      <div class="actions">
+        <button id="scan-demo-btn" type="button" disabled>Demo scan</button>
+        <button id="scan-sane-btn" type="button" disabled>SANE USB scan</button>
+      </div>
+      <div class="scan-grid">
+        <figure>
+          <img id="ballot-image" alt="Scanned ballot with OMR overlay" hidden>
+          <figcaption id="ballot-caption">No ballot scanned yet.</figcaption>
+        </figure>
+        <div>
+          <h3>Live Cast Vote Record</h3>
+          <pre id="cvr-view" class="tape">Waiting for the first ballot.</pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="tally-panel">
+      <h2>3. Live precinct tally and signed export</h2>
+      <div id="tally-view" class="tally">Open the precinct to view contest totals.</div>
+      <pre id="closing-tape" class="tape" hidden></pre>
+      <div class="actions">
+        <button id="close-btn" type="button" disabled>Close precinct and sign bundle</button>
+        <a id="export-link" class="button secondary" href="/api/export" hidden>Download signed bundle</a>
+        <button id="verify-btn" type="button" disabled>Verify bundle offline</button>
+      </div>
+      <pre id="verify-view" class="tape" hidden></pre>
+    </section>
+  </main>
+
+  <footer>
+    Localhost-only kiosk. No external fonts, scripts, or network services.
+  </footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>
