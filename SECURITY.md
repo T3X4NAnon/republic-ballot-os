@@ -39,13 +39,13 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Verification of a bundle or multi-part recovery directory on a separate
   offline workstation
 
-### Out of scope for v0.1.1
+### Out of scope for v0.1.2
 
 - Ballot stuffing or chain-of-custody failures before a ballot is scanned
 - Physical coercion of election officials
 - Compromised silicon, firmware implants, or a malicious display
-- Formal certification under any particular election statute
-- Side-channel resistance of the pure-Python ML-DSA-65 reference library
+- Formal NIST FIPS 140-3 or EAC laboratory certification under any particular
+  election statute
 - Recovery of ballots scanned after the last completed `RBO_DATA` checkpoint
 
 ### Design responses
@@ -65,10 +65,10 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
 | Secret-key leakage | ML-DSA-65 private key remains in RAM and is never written to disk |
 
-The pure-Python `dilithium-py` implementation is used so any auditor can install
-and read the signing path. It is not constant-time. A deploying jurisdiction
-should replace it with a validated ML-DSA-65 implementation that preserves the
-bundle format.
+Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
+implementation of FIPS 204 ML-DSA-65. The live image contains only the runtime
+shared library. Formal NIST FIPS 140-3 or EAC laboratory certification remains
+a deploying jurisdiction's certification step.
 
 ## Election Day media SOP
 

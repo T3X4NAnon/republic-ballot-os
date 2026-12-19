@@ -11,7 +11,7 @@ PACKAGES="${BUILD_DIR}/packages.list"
 ARCH="${ARCH:-amd64}"
 SUITE="${SUITE:-bookworm}"
 MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/20250601T000000Z/}"
-IMAGE_NAME="republic-ballot-os-0.1.1-${ARCH}"
+IMAGE_NAME="republic-ballot-os-0.1.2-${ARCH}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -33,11 +33,20 @@ fi
 need debootstrap
 need mksquashfs
 need xorriso
+need grub-mkrescue
 need sha256sum
 need python3
+need cmake
+need make
 
 rm -rf "${WORK_DIR}"
 mkdir -p "${CHROOT}" "${OUT_DIR}" "${WORK_DIR}/iso/live" "${WORK_DIR}/iso/boot/grub"
+
+echo "==> building pinned constant-time liboqs ML-DSA-65 runtime"
+# Compile on the build host from a SHA-256-verified upstream tarball. Only the
+# runtime shared library is copied into the chroot; compilers stay off the
+# final SquashFS image.
+bash "${BUILD_DIR}/build-liboqs.sh" --stage-runtime "${WORK_DIR}/liboqs-runtime"
 
 echo "==> debootstrap ${SUITE} minbase from ${MIRROR}"
 debootstrap --variant=minbase --arch="${ARCH}" "${SUITE}" "${CHROOT}" "${MIRROR}"
@@ -55,6 +64,14 @@ trap cleanup EXIT
 
 chroot "${CHROOT}" apt-get update
 chroot "${CHROOT}" apt-get install -y --no-install-recommends "${PKGS[@]}"
+
+echo "==> installing liboqs runtime shared library into the chroot"
+install -d "${CHROOT}/usr/local/lib"
+cp -a "${WORK_DIR}/liboqs-runtime/liboqs.so"* "${CHROOT}/usr/local/lib/"
+install -D -m 0644 /dev/stdin "${CHROOT}/etc/ld.so.conf.d/liboqs.conf" <<'EOF'
+/usr/local/lib
+EOF
+chroot "${CHROOT}" ldconfig
 
 echo "==> applying hardening overlay"
 install -d "${CHROOT}/opt/republic-ballot-os/demo"
@@ -85,12 +102,28 @@ if grep -RInE 'DemoScanner|generate_ballot|sample_deck' \
   echo "live image contains simulated scanner or synthetic ballot injection code" >&2
   exit 1
 fi
+if grep -RInE 'dilithium_py|dilithium-py' "${CHROOT}/opt/republic-ballot-os"; then
+  echo "live image must not contain the pure-Python dilithium-py signer" >&2
+  exit 1
+fi
 
 # Drop residual network packages if a dependency pulled them in.
 chroot "${CHROOT}" apt-get purge -y network-manager wpasupplicant openssh-server \
   openssh-client bluetooth bluez wireless-tools iw firmware-iwlwifi \
   firmware-atheros firmware-realtek firmware-brcm80211 >/dev/null 2>&1 || true
+# Compilers and native build tools must not remain in the live image.
+chroot "${CHROOT}" apt-get purge -y gcc g++ cpp make cmake binutils \
+  build-essential >/dev/null 2>&1 || true
 chroot "${CHROOT}" apt-get autoremove -y >/dev/null 2>&1 || true
+
+if chroot "${CHROOT}" sh -c 'command -v gcc || command -v cc || command -v cmake'; then
+  echo "live image must not contain compilers or cmake" >&2
+  exit 1
+fi
+if [[ ! -e "${CHROOT}/usr/local/lib/liboqs.so" ]]; then
+  echo "live image is missing the liboqs runtime shared library" >&2
+  exit 1
+fi
 
 # Disable network daemons and enable the local kiosk.
 chroot "${CHROOT}" systemctl disable systemd-networkd.service systemd-networkd.socket \
@@ -103,6 +136,19 @@ chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
 chroot "${CHROOT}" python3 -m venv /opt/republic-ballot-os/.venv
 chroot "${CHROOT}" /opt/republic-ballot-os/.venv/bin/pip install --no-cache-dir \
   -r /opt/republic-ballot-os/requirements.txt
+
+echo "==> confirming the chroot signer loads constant-time liboqs"
+chroot "${CHROOT}" env PYTHONPATH=/opt/republic-ballot-os \
+  /opt/republic-ballot-os/.venv/bin/python - <<'PY'
+from crypto.pq_sign import generate_keypair, sign_bytes, verify_bytes
+from crypto import liboqs
+
+public_key, secret_key = generate_keypair()
+signature = sign_bytes(secret_key, b"republic-ballot-os-liboqs-smoke")
+if not verify_bytes(public_key, b"republic-ballot-os-liboqs-smoke", signature):
+    raise SystemExit("liboqs ML-DSA-65 smoke test failed")
+print(f"liboqs runtime: {liboqs.library_path()}")
+PY
 
 # Read-only live root: overlayfs in RAM is provided by live-boot.
 # Election Day data, when present, is mounted only from LABEL=RBO_DATA.
@@ -141,41 +187,74 @@ fi
 EOF
 
 # Kernel command line: no splash networking helpers, live boot into RAM.
-KERNEL="$(ls "${CHROOT}"/boot/vmlinuz-* | head -n1)"
-INITRD="$(ls "${CHROOT}"/boot/initrd.img-* | head -n1)"
+KERNEL="$(find "${CHROOT}/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort | head -n1)"
+INITRD="$(find "${CHROOT}/boot" -maxdepth 1 -type f -name 'initrd.img-*' | sort | head -n1)"
 cp "${KERNEL}" "${WORK_DIR}/iso/live/vmlinuz"
 cp "${INITRD}" "${WORK_DIR}/iso/live/initrd.img"
 
 echo "==> building deterministic SquashFS"
 cleanup
 trap - EXIT
-mksquashfs "${CHROOT}" "${WORK_DIR}/iso/live/filesystem.squashfs" \
-  -noappend -comp xz -Xbcj x86 -all-root \
-  -mkfs-time "${SOURCE_DATE_EPOCH}" \
-  -all-time "${SOURCE_DATE_EPOCH}"
+build_squashfs() {
+  # mksquashfs 4.6.1 errors if -mkfs-time / -all-time are combined with
+  # SOURCE_DATE_EPOCH. Older mksquashfs needs the explicit timestamp flags.
+  # Unset the environment variable for this command and keep the flags so
+  # both generations produce a deterministic image.
+  env -u SOURCE_DATE_EPOCH mksquashfs "${CHROOT}" "${WORK_DIR}/iso/live/filesystem.squashfs" \
+    -noappend -comp xz -Xbcj x86 -all-root \
+    -mkfs-time "${SOURCE_DATE_EPOCH}" \
+    -all-time "${SOURCE_DATE_EPOCH}"
+}
+build_squashfs
 
 cat > "${WORK_DIR}/iso/boot/grub/grub.cfg" <<EOF
 set timeout=0
 set default=0
-menuentry "Republic Ballot OS 0.1.1" {
+menuentry "Republic Ballot OS 0.1.2" {
   linux /live/vmlinuz boot=live toram components nomodeset ipv6.disable=1 net.ifnames=0
   initrd /live/initrd.img
 }
 EOF
 
-echo "==> assembling ISO"
-xorriso -as mkisofs \
-  -iso-level 3 \
-  -full-iso9660-filenames \
-  -volid "RBO_0_1_1" \
-  -eltorito-boot boot/grub/i386-pc/eltorito.img \
-  -no-emul-boot -boot-load-size 4 -boot-info-table \
-  -output "${OUT_DIR}/${IMAGE_NAME}.iso" \
-  "${WORK_DIR}/iso" || {
-    # Fallback ISO if GRUB El Torito files are not staged in this environment.
-    xorriso -as mkisofs -iso-level 3 -volid "RBO_0_1_1" \
-      -output "${OUT_DIR}/${IMAGE_NAME}.iso" "${WORK_DIR}/iso"
-  }
+echo "==> assembling hybrid BIOS + UEFI ISO"
+ISO_PATH="${OUT_DIR}/${IMAGE_NAME}.iso"
+rm -f "${ISO_PATH}"
+# grub-mkrescue writes BIOS and UEFI El Torito images, a hybrid GRUB MBR, and
+# a GPT EFI System partition. A failure here must abort; never emit a
+# data-only ISO.
+if ! grub-mkrescue -o "${ISO_PATH}" "${WORK_DIR}/iso" -- -volid "RBO_0_1_2"; then
+  echo "grub-mkrescue failed to produce a hybrid BIOS+UEFI ISO" >&2
+  rm -f "${ISO_PATH}"
+  exit 1
+fi
+if [[ ! -s "${ISO_PATH}" ]]; then
+  echo "hybrid ISO was not written" >&2
+  exit 1
+fi
+
+echo "==> verifying hybrid BIOS + UEFI boot records"
+el_torito="$(xorriso -indev "${ISO_PATH}" -report_el_torito plain 2>/dev/null || true)"
+system_area="$(xorriso -indev "${ISO_PATH}" -report_system_area plain 2>/dev/null || true)"
+if ! grep -Eqi 'BIOS' <<<"${el_torito}"; then
+  echo "ISO is missing a BIOS El Torito boot image" >&2
+  echo "${el_torito}" >&2
+  exit 1
+fi
+if ! grep -Eqi 'UEFI|EFI' <<<"${el_torito}"; then
+  echo "ISO is missing a UEFI El Torito boot image" >&2
+  echo "${el_torito}" >&2
+  exit 1
+fi
+if ! grep -Eqi 'MBR|GRUB' <<<"${system_area}"; then
+  echo "ISO is missing a hybrid GRUB MBR" >&2
+  echo "${system_area}" >&2
+  exit 1
+fi
+if ! grep -Eqi 'GPT|EFI' <<<"${system_area}"; then
+  echo "ISO is missing a GPT EFI System partition" >&2
+  echo "${system_area}" >&2
+  exit 1
+fi
 
 echo "==> writing SHA256SUMS and SHA3-256 manifests"
 (

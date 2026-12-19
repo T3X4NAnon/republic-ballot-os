@@ -4,9 +4,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT}/os-build"
-OUT_DIR="${BUILD_DIR}/out"
 PACKAGES="${BUILD_DIR}/packages.list"
 BLACKLIST="${BUILD_DIR}/modprobe.d/no-network.conf"
+LIBOQS_PIN="${BUILD_DIR}/liboqs.pin"
 
 FORBIDDEN_PACKAGES=(
   network-manager
@@ -28,7 +28,7 @@ usage() {
   cat <<'EOF'
 Usage:
   verify-image.sh --policy
-  verify-image.sh --image os-build/out/republic-ballot-os-0.1.1-amd64.iso
+  verify-image.sh --image os-build/out/republic-ballot-os-0.1.2-amd64.iso
 EOF
 }
 
@@ -117,7 +117,9 @@ policy_check() {
     echo "FORBIDDEN: build-iso.sh must not cp no-network.conf; minbase lacks /etc/modprobe.d" >&2
     failed=1
   fi
-  install_d_count="$(grep -c 'install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"' "${BUILD_DIR}/build-iso.sh" || true)"
+  # Match the literal installer line in build-iso.sh; do not expand the variables.
+  # shellcheck disable=SC2016
+  install_d_count="$(grep -cF 'install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"' "${BUILD_DIR}/build-iso.sh" || true)"
   if [[ "${install_d_count}" -lt 2 ]]; then
     echo "MISSING: build-iso.sh must install -D -m 0644 no-network.conf twice" >&2
     failed=1
@@ -168,6 +170,61 @@ policy_check() {
   fi
   if grep -RInE 'secret_key|SECRET_KEY' "${ROOT}/tabulator/session.py" | grep -E 'write|dump|export' >/dev/null; then
     echo "FORBIDDEN: ML-DSA-65 secret key must stay in RAM" >&2
+    failed=1
+  fi
+
+  echo "==> checking v0.1.2 constant-time liboqs signer and ISO boot policy"
+  if grep -RInE 'dilithium-py|dilithium_py' \
+    "${ROOT}/requirements.txt" \
+    "${ROOT}/pyproject.toml" \
+    "${ROOT}/crypto" \
+    "${ROOT}/tabulator" \
+    "${ROOT}/ui"; then
+    echo "FORBIDDEN: pure-Python dilithium-py must not remain in the runtime" >&2
+    failed=1
+  fi
+  if [[ ! -f "${ROOT}/crypto/liboqs.py" ]]; then
+    echo "MISSING: crypto/liboqs.py ctypes wrapper" >&2
+    failed=1
+  fi
+  if ! grep -q 'ctypes' "${ROOT}/crypto/liboqs.py" || ! grep -q 'ML-DSA-65' "${ROOT}/crypto/liboqs.py"; then
+    echo "MISSING: ctypes liboqs ML-DSA-65 wrapper" >&2
+    failed=1
+  fi
+  if ! grep -q 'from crypto import liboqs' "${ROOT}/crypto/pq_sign.py"; then
+    echo "MISSING: pq_sign.py must use the liboqs wrapper" >&2
+    failed=1
+  fi
+  if [[ ! -f "${LIBOQS_PIN}" ]] || ! grep -q 'LIBOQS_SHA256=' "${LIBOQS_PIN}" || ! grep -q 'LIBOQS_VERSION=0.17.0' "${LIBOQS_PIN}"; then
+    echo "MISSING: pinned liboqs release and SHA-256" >&2
+    failed=1
+  fi
+  if ! grep -q 'build-liboqs.sh' "${BUILD_DIR}/build-iso.sh" || ! grep -q 'liboqs.so' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must build and install the liboqs runtime" >&2
+    failed=1
+  fi
+  if ! grep -q 'must not contain compilers' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must keep compilers out of the live image" >&2
+    failed=1
+  fi
+  if grep -Eiq '^(gcc|g\+\+|cmake|make|build-essential)$' "${PACKAGES}"; then
+    echo "FORBIDDEN: compiler packages must not be listed for the live image" >&2
+    failed=1
+  fi
+  if ! grep -q 'env -u SOURCE_DATE_EPOCH mksquashfs' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: mksquashfs must unset SOURCE_DATE_EPOCH when passing explicit timestamps" >&2
+    failed=1
+  fi
+  if ! grep -q 'grub-mkrescue' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must assemble a hybrid BIOS+UEFI ISO with grub-mkrescue" >&2
+    failed=1
+  fi
+  if grep -q 'eltorito.img' "${BUILD_DIR}/build-iso.sh" || grep -q 'Fallback ISO' "${BUILD_DIR}/build-iso.sh"; then
+    echo "FORBIDDEN: build-iso.sh must not fall back to a non-bootable data ISO" >&2
+    failed=1
+  fi
+  if ! grep -q 'BIOS El Torito' "${BUILD_DIR}/build-iso.sh" || ! grep -q 'UEFI El Torito' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must fail unless BIOS and UEFI El Torito images are present" >&2
     failed=1
   fi
 
@@ -227,6 +284,16 @@ inspect_squashfs() {
     rm -rf "${tmp}"
     exit 1
   fi
+  if [[ ! -e "${tmp}/root/usr/local/lib/liboqs.so" && ! -e "${tmp}/root/usr/lib/liboqs.so" ]]; then
+    echo "image is missing the liboqs runtime shared library" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if [[ -e "${tmp}/root/usr/bin/gcc" || -e "${tmp}/root/usr/bin/cc" || -e "${tmp}/root/usr/bin/cmake" ]]; then
+    echo "image contains compilers or cmake" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
   app="${tmp}/root/opt/republic-ballot-os"
   for forbidden in tests tools tabulator/generate_ballot.py demo/sample_deck.json; do
     if [[ -e "${app}/${forbidden}" ]]; then
@@ -241,8 +308,41 @@ inspect_squashfs() {
     rm -rf "${tmp}"
     exit 1
   fi
+  if grep -RInE 'dilithium_py|dilithium-py' "${app}"; then
+    echo "live image contains the pure-Python dilithium-py signer" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
   rm -rf "${tmp}"
   echo "squashfs inspection PASS"
+}
+
+inspect_iso_boot() {
+  local image="$1"
+  command -v xorriso >/dev/null 2>&1 || {
+    echo "xorriso not installed; skip ISO boot inspection"
+    return 0
+  }
+  local el_torito system_area
+  el_torito="$(xorriso -indev "${image}" -report_el_torito plain 2>/dev/null || true)"
+  system_area="$(xorriso -indev "${image}" -report_system_area plain 2>/dev/null || true)"
+  if ! grep -Eqi 'BIOS' <<<"${el_torito}"; then
+    echo "ISO is missing a BIOS El Torito boot image" >&2
+    exit 1
+  fi
+  if ! grep -Eqi 'UEFI|EFI' <<<"${el_torito}"; then
+    echo "ISO is missing a UEFI El Torito boot image" >&2
+    exit 1
+  fi
+  if ! grep -Eqi 'MBR|GRUB' <<<"${system_area}"; then
+    echo "ISO is missing a hybrid GRUB MBR" >&2
+    exit 1
+  fi
+  if ! grep -Eqi 'GPT|EFI' <<<"${system_area}"; then
+    echo "ISO is missing a GPT EFI System partition" >&2
+    exit 1
+  fi
+  echo "ISO boot inspection PASS"
 }
 
 case "${1:-}" in
@@ -254,6 +354,7 @@ case "${1:-}" in
     [[ -n "${image}" && -f "${image}" ]] || { usage; exit 1; }
     policy_check
     verify_hashes "${image}"
+    inspect_iso_boot "${image}"
     sibling="$(dirname "${image}")/../work/iso/live/filesystem.squashfs"
     if [[ -f "${sibling}" ]]; then
       inspect_squashfs "${sibling}"

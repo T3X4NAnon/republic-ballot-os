@@ -63,6 +63,28 @@ def test_build_iso_installs_modprobe_dir_and_localhost_hardening():
     assert (ROOT / "os-build" / "RBO_DATA.md").exists()
 
 
+def test_runtime_uses_liboqs_and_hybrid_iso_policy():
+    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    pq_sign = (ROOT / "crypto" / "pq_sign.py").read_text(encoding="utf-8")
+    wrapper = (ROOT / "crypto" / "liboqs.py").read_text(encoding="utf-8")
+    build = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    pin = (ROOT / "os-build" / "liboqs.pin").read_text(encoding="utf-8")
+    assert "dilithium-py" not in requirements
+    assert "dilithium-py" not in pyproject
+    assert "dilithium_py" not in pq_sign
+    assert "from crypto import liboqs" in pq_sign
+    assert "ctypes" in wrapper
+    assert "ML-DSA-65" in wrapper
+    assert "LIBOQS_SHA256=" in pin
+    assert "build-liboqs.sh" in build
+    assert "liboqs.so" in build
+    assert "env -u SOURCE_DATE_EPOCH mksquashfs" in build
+    assert "grub-mkrescue" in build
+    assert "eltorito.img" not in build
+    assert "Fallback ISO" not in build
+
+
 def test_production_runtime_has_no_simulated_scanner():
     scanner = (ROOT / "tabulator" / "scanner.py").read_text(encoding="utf-8")
     session = (ROOT / "tabulator" / "session.py").read_text(encoding="utf-8")

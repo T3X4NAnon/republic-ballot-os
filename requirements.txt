@@ -1,5 +1,5 @@
 # Runtime
-dilithium-py==1.5.1
+# ML-DSA-65 is provided by the pinned constant-time liboqs shared library.
 fastapi==0.168.3
 numpy==1.26.4
 pillow==13.0.0

@@ -1,13 +1,12 @@
 [project]
 name = "republic-ballot-os"
-version = "0.1.1"
+version = "0.1.2"
 description = "Air-gapped, read-only reference OS and tabulator for auditable paper-ballot optical scanning."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "CC0-1.0" }
 authors = [{ name = "Republic Ballot OS contributors" }]
 dependencies = [
-    "dilithium-py==1.5.1",
     "fastapi==0.168.3",
     "numpy==1.26.4",
     "pillow==13.0.0",

@@ -1,0 +1,5 @@
+# Pinned Open Quantum Safe liboqs release used for ML-DSA-65.
+LIBOQS_VERSION=0.17.0
+LIBOQS_TARBALL_URL=https://github.com/open-quantum-safe/liboqs/archive/refs/tags/0.17.0.tar.gz
+LIBOQS_SHA256=1f80061524a1db057e18197492cb5dc7aeea6210d24050fb314e2c94c22e11e7
+LIBOQS_MINIMAL_BUILD=SIG_ml_dsa_65

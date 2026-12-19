@@ -69,7 +69,7 @@ def test_status_reports_integrity_and_airgap():
     response = client.get("/api/status")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.1.1"
+    assert payload["version"] == "0.1.2"
     assert payload["integrity"]["algorithm"] == "SHA3-256"
     assert len(payload["integrity"]["root_sha3_256"]) == 64
     assert "interfaces" in payload["airgap"]

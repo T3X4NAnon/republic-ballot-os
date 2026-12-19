@@ -23,7 +23,7 @@ WORK = ROOT / "var" / "session"
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
-KIOSK_VERSION = "0.1.1"
+KIOSK_VERSION = "0.1.2"
 
 app = FastAPI(
     title="Republic Ballot OS Kiosk",
