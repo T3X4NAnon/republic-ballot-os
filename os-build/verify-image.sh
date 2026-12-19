@@ -264,22 +264,33 @@ policy_check() {
       failed=1
     fi
   done
-  if ! grep -q '^Listen localhost:631$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+  if ! grep -q '^Listen 127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+    || ! grep -q '^Listen /run/cups/cups.sock$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
     || ! grep -q '^Browsing Off$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
-    echo "MISSING: cupsd.conf must Listen localhost:631 and set Browsing Off" >&2
+    echo "MISSING: cupsd.conf must Listen 127.0.0.1:631 and /run/cups/cups.sock with Browsing Off" >&2
+    failed=1
+  fi
+  if grep -E '^Listen ' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf" \
+    | grep -Ev '^Listen (127\.0\.0\.1:631|/run/cups/cups\.sock)$'; then
+    echo "FORBIDDEN: cupsd.conf must not listen on any address other than 127.0.0.1:631 and /run/cups/cups.sock" >&2
     failed=1
   fi
   if ! grep -q '^WebInterface No$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
     echo "MISSING: cupsd.conf must set WebInterface No" >&2
     failed=1
   fi
-  if ! grep -q '^ListenStream=$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
-    || ! grep -q '^ListenStream=127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf"; then
-    echo "MISSING: cups.socket drop-in must reset ListenStream= and bind 127.0.0.1:631" >&2
+  if ! grep -q '^FileDevice No$' "${BUILD_DIR}/overlay/etc/cups/cups-files.conf"; then
+    echo "MISSING: cups-files.conf must set FileDevice No" >&2
     failed=1
   fi
-  if grep -Eq 'Listen[[:space:]]+[^l/]|Port[[:space:]]+631|0\.0\.0\.0' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
-    echo "FORBIDDEN: cupsd.conf must not listen on a non-local address" >&2
+  if ! grep -q '^ListenStream=$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
+    || ! grep -q '^ListenStream=127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
+    || ! grep -q '^ListenStream=/run/cups/cups.sock$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf"; then
+    echo "MISSING: cups.socket drop-in must reset ListenStream= and bind 127.0.0.1:631 plus the Unix socket" >&2
+    failed=1
+  fi
+  if grep -Eq 'Port[[:space:]]+631|0\.0\.0\.0|Listen localhost' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "FORBIDDEN: cupsd.conf must not listen on a non-local address or the hostname localhost" >&2
     failed=1
   fi
   if ! grep -q 'dns-sd = disable' "${BUILD_DIR}/overlay/etc/ipp-usb/ipp-usb.conf" \
@@ -311,7 +322,9 @@ policy_check() {
     '65535' \
     'chmod 0644' \
     'trap cleanup EXIT' \
-    'valid_local_usb_uri'; do
+    'valid_local_usb_uri' \
+    'valid_local_ipp_uri' \
+    'ipp://127.0.0.1:'; do
     if ! grep -Fq -- "${token}" "${helper}"; then
       echo "MISSING: USB helper hardening token: ${token}" >&2
       failed=1
@@ -333,6 +346,16 @@ policy_check() {
   fi
   if [[ ! -f "${ROOT}/docs/HARDWARE.md" ]]; then
     echo "MISSING: docs/HARDWARE.md scanner and printer support notes" >&2
+    failed=1
+  fi
+  if ! grep -q 'CVE-2026-34990' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q 'DLA-4952-1' "${ROOT}/docs/HARDWARE.md" \
+    || ! grep -q 'do not close' "${ROOT}/docs/HARDWARE.md"; then
+    echo "MISSING: HARDWARE.md must document that CVE-2026-34990 is not closed by DLA-4952-1" >&2
+    failed=1
+  fi
+  if grep -Eiq 'DLA-4952-1.*(closes|fixes|resolved)|2\.4\.2-3\+deb12u10.*(closes|fixes|resolved)' "${ROOT}/docs/HARDWARE.md"; then
+    echo "FORBIDDEN: HARDWARE.md must not claim DLA-4952-1 or deb12u10 closes CVE-2026-34990" >&2
     failed=1
   fi
 
@@ -396,9 +419,10 @@ inspect_squashfs() {
     fi
   fi
   if [[ -f "${tmp}/root/etc/cups/cupsd.conf" ]]; then
-    if ! grep -q '^Listen localhost:631$' "${tmp}/root/etc/cups/cupsd.conf" \
+    if ! grep -q '^Listen 127.0.0.1:631$' "${tmp}/root/etc/cups/cupsd.conf" \
+      || ! grep -q '^Listen /run/cups/cups.sock$' "${tmp}/root/etc/cups/cupsd.conf" \
       || ! grep -q '^Browsing Off$' "${tmp}/root/etc/cups/cupsd.conf"; then
-      echo "image CUPS is not locked to localhost with browsing disabled" >&2
+      echo "image CUPS is not locked to 127.0.0.1:631 and /run/cups/cups.sock with browsing disabled" >&2
       rm -rf "${tmp}"
       exit 1
     fi

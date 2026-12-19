@@ -121,7 +121,8 @@ the results on the opening zero tape envelope.
 - [ ] `ip link` shows only `lo`, or networking tools are absent
 - [ ] NetworkManager, wpa_supplicant, sshd, and bluetoothd are not installed
 - [ ] `avahi-daemon`, `cups-browsed`, and `saned` are masked or absent
-- [ ] CUPS listens only on localhost; printer browsing is off
+- [ ] CUPS listens only on `127.0.0.1:631` and `/run/cups/cups.sock`; printer browsing is off
+- [ ] `docs/HARDWARE.md` records that `CVE-2026-34990` is not closed by Bookworm `DLA-4952-1`
 - [ ] USB scanners and printers enumerate locally; no LAN or mDNS discovery is required
 - [ ] Kiosk UI is reachable only at `http://127.0.0.1:8080`
 - [ ] Requests with a foreign `Host` header or without the kiosk bearer token

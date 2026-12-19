@@ -35,9 +35,11 @@ Two local paths cover almost every precinct device:
 | `ipp-usb` on `127.0.0.1` | Modern driverless IPP Everywhere printers and eSCL scanners on USB MFPs | No |
 
 `ipp-usb` takes a USB printer or multifunction device and exposes it as a
-localhost HTTP service. CUPS prints to `ipp://localhost:<port>/ipp/print`.
+loopback HTTP service. CUPS prints to `ipp://127.0.0.1:<port>/ipp/print`.
 `sane-airscan` scans `http://127.0.0.1:<port>/eSCL`. Ports stay in the
-60000–65535 range and are bound to loopback only.
+60000–65535 range and are bound to `127.0.0.1` only. The registration
+helper rejects every other local URI, including `file:` queues and
+localhost listeners outside that port range.
 
 The helper `rbo-usb-peripherals.sh` watches USB plug events and
 `/var/ipp-usb/dev/*.state`. It creates a local CUPS queue and writes the
@@ -59,14 +61,54 @@ These controls stay in force on every live boot:
   masked.
 - `saned.socket` is masked so the SANE network daemon cannot listen on
   TCP 6566.
-- CUPS listens on `localhost:631` and `/run/cups/cups.sock`. Browsing is
-  off. SNMP LAN discovery is disabled.
+- CUPS listens on `127.0.0.1:631` and `/run/cups/cups.sock`. Browsing is
+  off. SNMP LAN discovery is disabled. The CUPS web interface is off.
 - `ipp-usb` sets `interface = loopback` and `dns-sd = disable`.
 - `sane-airscan` sets `discovery = disable` and `ws-discovery = off`.
 - Compilers, `wget`, and full `hplip` stay off the live image.
 
 Auditors can confirm the policy on the source tree with
 `os-build/verify-image.sh --policy`.
+
+## CVE-2026-34990 and CUPS defense-in-depth
+
+`CVE-2026-34990` is an April 2026 upstream CUPS issue. On affected
+schedulers, a local client can coerce `cupsd` into sending a reusable
+localhost `Authorization: Local` token to an attacker-controlled IPP
+listener, then use that token to persist a `file:` printer queue and
+overwrite files as root. Upstream later addressed the scheduler bug in
+CUPS 2.4.17.
+
+This live image is built from the pinned Bookworm snapshot
+`https://snapshot.debian.org/archive/debian/20250601T000000Z/`, which
+ships `cups` `2.4.2-3+deb12u8`. That snapshot predates the CVE.
+Debian LTS advisory `DLA-4952-1` later published Bookworm
+`cups` `2.4.2-3+deb12u10` for other CUPS issues. **`DLA-4952-1` and
+`2.4.2-3+deb12u10` do not close `CVE-2026-34990`.** Debian’s tracker
+still treats Bookworm `cups` as vulnerable to this CVE. This repository
+does not claim that `2.4.2-3+deb12u10`, or any other Bookworm CUPS
+package, remediates it.
+
+Until a pinned, reviewed Bookworm update actually fixes the scheduler
+bug, Republic Ballot OS relies on defense-in-depth:
+
+- The precinct machine stays air-gapped. Ethernet, Wi-Fi, Bluetooth, and
+  remote administration stay disabled.
+- `cupsd` listens only on `127.0.0.1:631` and `/run/cups/cups.sock`.
+- The CUPS systemd socket drop-in resets `ListenStream=` and then binds
+  only those two local endpoints.
+- `FileDevice No` keeps `file:` printer URIs disabled.
+- `WebInterface No` removes the CUPS web UI from the tap-only kiosk.
+- Print and admin operations require `@SYSTEM` and localhost.
+- `rbo-usb-peripherals.sh` creates IPP queues only for
+  `ipp://127.0.0.1:<port>/ipp/print` when `<port>` is an integer in
+  `60000`–`65535`. It refuses `file:` URIs and any other local listener.
+- `cups-browsed` is purged or masked. Printer sharing and browsing stay
+  off.
+
+These controls reduce the chance that a coerced or unexpected local URI
+can reach `cupsd`. They are mitigations. They are not a vendor patch for
+`CVE-2026-34990`.
 
 ## Scanner families
 

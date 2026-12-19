@@ -72,9 +72,13 @@ def test_offline_scanner_and_printer_driver_packages():
     assert "HP" in hardware
     assert "Brother" in hardware
     cupsd = (ROOT / "os-build" / "overlay" / "etc" / "cups" / "cupsd.conf").read_text(encoding="utf-8")
-    assert "Listen localhost:631" in cupsd
+    assert "Listen 127.0.0.1:631" in cupsd
+    assert "Listen /run/cups/cups.sock" in cupsd
+    assert "Listen localhost:631" not in cupsd
     assert "Browsing Off" in cupsd
     assert "WebInterface No" in cupsd
+    cups_files = (ROOT / "os-build" / "overlay" / "etc" / "cups" / "cups-files.conf").read_text(encoding="utf-8")
+    assert "FileDevice No" in cups_files
     socket_dropin = (
         ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / "cups.socket.d" / "localhost.conf"
     ).read_text(encoding="utf-8")
@@ -86,7 +90,13 @@ def test_offline_scanner_and_printer_driver_packages():
     assert "flock -w 30" in helper
     assert "sanitize_airscan_name" in helper
     assert "valid_ipp_usb_port" in helper
+    assert "valid_local_ipp_uri" in helper
+    assert "ipp://127.0.0.1:" in helper
     assert "chmod 0644" in helper
+    assert "CVE-2026-34990" in hardware
+    assert "DLA-4952-1" in hardware
+    assert "do not close" in hardware
+    assert "2.4.2-3+deb12u10" in hardware
     udev = (ROOT / "os-build" / "overlay" / "etc" / "udev" / "rules.d" / "99-rbo-usb-peripherals.rules").read_text(
         encoding="utf-8"
     )

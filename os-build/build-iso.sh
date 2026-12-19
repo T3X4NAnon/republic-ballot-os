@@ -156,9 +156,19 @@ if [[ ! -L "${CHROOT}/etc/systemd/system/avahi-daemon.service" ]] \
   echo "live image must mask avahi-daemon.service" >&2
   exit 1
 fi
-if ! grep -q '^Listen localhost:631$' "${CHROOT}/etc/cups/cupsd.conf" \
+if ! grep -q '^Listen 127.0.0.1:631$' "${CHROOT}/etc/cups/cupsd.conf" \
+  || ! grep -q '^Listen /run/cups/cups.sock$' "${CHROOT}/etc/cups/cupsd.conf" \
   || ! grep -q '^Browsing Off$' "${CHROOT}/etc/cups/cupsd.conf"; then
-  echo "CUPS must listen on localhost with browsing disabled" >&2
+  echo "CUPS must listen on 127.0.0.1:631 and /run/cups/cups.sock with browsing disabled" >&2
+  exit 1
+fi
+if grep -Eq '^Listen ' "${CHROOT}/etc/cups/cupsd.conf" \
+  && grep -E '^Listen ' "${CHROOT}/etc/cups/cupsd.conf" | grep -Ev '^Listen (127\.0\.0\.1:631|/run/cups/cups\.sock)$'; then
+  echo "CUPS must not listen on any address other than 127.0.0.1:631 and /run/cups/cups.sock" >&2
+  exit 1
+fi
+if ! grep -q '^FileDevice No$' "${CHROOT}/etc/cups/cups-files.conf"; then
+  echo "CUPS must keep FileDevice No" >&2
   exit 1
 fi
 if ! grep -q 'dns-sd = disable' "${CHROOT}/etc/ipp-usb/ipp-usb.conf" \

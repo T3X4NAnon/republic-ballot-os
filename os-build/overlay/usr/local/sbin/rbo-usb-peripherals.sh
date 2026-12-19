@@ -66,6 +66,24 @@ valid_ipp_usb_port() {
   [ "${port}" -ge 60000 ] && [ "${port}" -le 65535 ]
 }
 
+# Only accept IPP-USB queues on IPv4 loopback ports 60000-65535.
+# Arbitrary localhost URIs, including file: and other local listeners,
+# are rejected so cupsd cannot be pointed at an attacker-controlled port.
+valid_local_ipp_uri() {
+  uri="$1"
+  port=""
+  case "${uri}" in
+    ipp://127.0.0.1:*/ipp/print)
+      port="${uri#ipp://127.0.0.1:}"
+      port="${port%/ipp/print}"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  valid_ipp_usb_port "${port}"
+}
+
 valid_local_usb_uri() {
   uri="$1"
   [ -n "${uri}" ] || return 1
@@ -112,6 +130,10 @@ ensure_default() {
 add_ipp_queue() {
   queue="$1"
   uri="$2"
+  if ! valid_local_ipp_uri "${uri}"; then
+    log "refusing non IPP-USB loopback URI"
+    return 1
+  fi
   if queue_exists "${queue}"; then
     ensure_default "${queue}"
     return 0
@@ -176,7 +198,7 @@ register_ipp_usb() {
         name="IPP-USB-${port}"
       fi
       queue="$(sanitize_queue "rbo-${name}-${port}")"
-      add_ipp_queue "${queue}" "ipp://localhost:${port}/ipp/print" || true
+      add_ipp_queue "${queue}" "ipp://127.0.0.1:${port}/ipp/print" || true
       printf '"%s" = http://127.0.0.1:%s/eSCL, eSCL\n' "${name}" "${port}" >> "${tmp_airscan}"
       log "registered eSCL scanner ${name} on 127.0.0.1:${port}"
     done
@@ -193,6 +215,11 @@ register_classic_usb() {
   lpinfo -v >"${tmp_lpinfo}" 2>/dev/null || true
   while read -r kind uri rest; do
     [ "${kind}" = "direct" ] || continue
+    case "${uri}" in
+      file:*)
+        continue
+        ;;
+    esac
     if ! valid_local_usb_uri "${uri}"; then
       continue
     fi
