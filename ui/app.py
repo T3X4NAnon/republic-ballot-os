@@ -1,0 +1,205 @@
+"""Air-gapped kiosk tabulator. Binds to 127.0.0.1 only."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from tabulator.scanner import ScannerError
+from tabulator.session import PrecinctSession, SessionError
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = Path(__file__).resolve().parent / "static"
+WORK = ROOT / "var" / "session"
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+
+app = FastAPI(title="Republic Ballot OS Kiosk", docs_url=None, redoc_url=None)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+session = PrecinctSession(work_dir=WORK)
+
+
+class VerifyRequest(BaseModel):
+    bundle: dict[str, Any] | None = None
+
+
+@app.middleware("http")
+async def localhost_only(request: Request, call_next):
+    host = request.client.host if request.client else ""
+    if host not in LOOPBACK_HOSTS:
+        return JSONResponse({"error": "kiosk accepts localhost connections only"}, status_code=403)
+    return await call_next(request)
+
+
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/status")
+def api_status() -> dict[str, Any]:
+    return {
+        "product": "Republic Ballot OS",
+        "version": "0.1.0",
+        "integrity": integrity_report(),
+        "airgap": airgap_report(),
+        "session": session.snapshot(),
+    }
+
+
+@app.post("/api/open")
+def api_open() -> dict[str, Any]:
+    try:
+        return session.open_precinct()
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/scan")
+def api_scan() -> dict[str, Any]:
+    try:
+        ballot = session.scan_ballot()
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ScannerError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "ballot_id": ballot["ballot_id"],
+        "image_url": f"/api/ballots/{ballot['ballot_id']}/overlay",
+        "raw_image_url": f"/api/ballots/{ballot['ballot_id']}/image",
+        "image_sha3_256": ballot["image_sha3_256"],
+        "cvr_hash": ballot["cvr"]["hash"],
+        "cvr_prev_hash": ballot["cvr"]["prev_hash"],
+        "interpretation": ballot["interpretation"],
+        "audit_line": ballot["audit_line"],
+        "session": session.snapshot(),
+    }
+
+
+@app.get("/api/tally")
+def api_tally() -> dict[str, Any]:
+    return {"tally": session.tally(), "session": session.snapshot()}
+
+
+@app.get("/api/tape")
+def api_tape() -> dict[str, Any]:
+    return {
+        "zero_tape": session.zero_tape,
+        "closing_tape": session.closing_tape,
+        "batch_audit": [ballot["audit_line"] for ballot in session.ballots],
+    }
+
+
+@app.post("/api/close")
+def api_close() -> dict[str, Any]:
+    try:
+        return session.close_precinct()
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/export")
+def api_export() -> FileResponse:
+    try:
+        session.export_bundle()
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    path = session.work_dir / "precinct_bundle.json"
+    return FileResponse(path, filename="precinct_bundle.json", media_type="application/json")
+
+
+@app.post("/api/verify")
+def api_verify(body: VerifyRequest) -> dict[str, Any]:
+    try:
+        return session.verify_exported_bundle(body.bundle)
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/ballots/{ballot_id}/image")
+def api_ballot_image(ballot_id: str) -> FileResponse:
+    return _ballot_file(ballot_id, overlay=False)
+
+
+@app.get("/api/ballots/{ballot_id}/overlay")
+def api_ballot_overlay(ballot_id: str) -> FileResponse:
+    return _ballot_file(ballot_id, overlay=True)
+
+
+def _ballot_file(ballot_id: str, *, overlay: bool) -> FileResponse:
+    if not ballot_id.startswith("B-") or not ballot_id[2:].isdigit():
+        raise HTTPException(status_code=400, detail="invalid ballot id")
+    suffix = "-overlay.png" if overlay else ".png"
+    path = session.work_dir / f"{ballot_id}{suffix}"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="ballot image not found")
+    return FileResponse(path, media_type="image/png")
+
+
+def integrity_report() -> dict[str, Any]:
+    files = sorted(
+        [
+            *ROOT.joinpath("crypto").glob("*.py"),
+            *ROOT.joinpath("tabulator").glob("*.py"),
+            *ROOT.joinpath("ui").glob("*.py"),
+            *STATIC.glob("*"),
+            ROOT / "demo" / "sample_election.json",
+        ]
+    )
+    digest = hashlib.sha3_256()
+    listed = []
+    for path in files:
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        file_hash = hashlib.sha3_256(data).hexdigest()
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        digest.update(data)
+        listed.append({"path": path.relative_to(ROOT).as_posix(), "sha3_256": file_hash})
+    return {
+        "ok": True,
+        "algorithm": "SHA3-256",
+        "root_sha3_256": digest.hexdigest(),
+        "files": listed,
+    }
+
+
+def airgap_report() -> dict[str, Any]:
+    net_dir = Path("/sys/class/net")
+    interfaces = []
+    if net_dir.exists():
+        for entry in sorted(net_dir.iterdir()):
+            name = entry.name
+            operstate = (entry / "operstate").read_text(encoding="utf-8").strip() if (entry / "operstate").exists() else "unknown"
+            interfaces.append({"name": name, "operstate": operstate, "loopback": name == "lo"})
+    non_loopback_up = [
+        item["name"]
+        for item in interfaces
+        if not item["loopback"] and item["operstate"] in {"up", "unknown"}
+    ]
+    return {
+        "ok": len(non_loopback_up) == 0,
+        "interfaces": interfaces,
+        "non_loopback_active": non_loopback_up,
+        "detail": (
+            "only loopback is active"
+            if not non_loopback_up
+            else "non-loopback interfaces are present; confirm the live OS blacklist before election use"
+        ),
+    }
+
+
+def main() -> None:
+    import uvicorn
+
+    uvicorn.run("ui.app:app", host="127.0.0.1", port=8080, reload=False)
+
+
+if __name__ == "__main__":
+    main()

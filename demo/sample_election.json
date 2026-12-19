@@ -1,0 +1,69 @@
+{
+  "schema_version": "1.0",
+  "election_id": "sample-county-2026-test",
+  "election_name": "Sample County Public Test Election",
+  "jurisdiction": "Sample County",
+  "precinct_id": "PCT-001",
+  "precinct_name": "Precinct 001 — Civic Center",
+  "ballot_style": "STYLE-A",
+  "notes": "Non-partisan sample ballot definition for software testing and printed logic-and-accuracy ballots. Candidate names are placeholders.",
+  "page": {
+    "width_px": 850,
+    "height_px": 1100,
+    "dpi": 100
+  },
+  "fiducials": [
+    {"id": "tl", "x": 36, "y": 36, "size": 28},
+    {"id": "tr", "x": 786, "y": 36, "size": 28},
+    {"id": "bl", "x": 36, "y": 1036, "size": 28},
+    {"id": "br", "x": 786, "y": 1036, "size": 28}
+  ],
+  "omr": {
+    "bubble_radius": 14,
+    "inner_radius_ratio": 0.62,
+    "dark_threshold": 90,
+    "mark_threshold": 180,
+    "blank_max": 0.16,
+    "marked_min": 0.42
+  },
+  "contests": [
+    {
+      "id": "commissioner",
+      "title": "County Commissioner",
+      "vote_for": 1,
+      "candidates": [
+        {"id": "commissioner-a", "name": "Candidate A", "bubble": {"x": 92, "y": 250}},
+        {"id": "commissioner-b", "name": "Candidate B", "bubble": {"x": 92, "y": 300}},
+        {"id": "commissioner-c", "name": "Candidate C", "bubble": {"x": 92, "y": 350}}
+      ]
+    },
+    {
+      "id": "school-board",
+      "title": "School Board Member",
+      "vote_for": 1,
+      "candidates": [
+        {"id": "school-a", "name": "Candidate A", "bubble": {"x": 92, "y": 460}},
+        {"id": "school-b", "name": "Candidate B", "bubble": {"x": 92, "y": 510}},
+        {"id": "school-c", "name": "Candidate C", "bubble": {"x": 92, "y": 560}}
+      ]
+    },
+    {
+      "id": "prop-parks",
+      "title": "Proposition 1 — Neighborhood Parks",
+      "vote_for": 1,
+      "candidates": [
+        {"id": "prop-parks-yes", "name": "Yes", "bubble": {"x": 92, "y": 670}},
+        {"id": "prop-parks-no", "name": "No", "bubble": {"x": 92, "y": 720}}
+      ]
+    },
+    {
+      "id": "prop-library",
+      "title": "Proposition 2 — Library Evening Hours",
+      "vote_for": 1,
+      "candidates": [
+        {"id": "prop-library-yes", "name": "Yes", "bubble": {"x": 92, "y": 830}},
+        {"id": "prop-library-no", "name": "No", "bubble": {"x": 92, "y": 880}}
+      ]
+    }
+  ]
+}

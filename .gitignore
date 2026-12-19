@@ -1,0 +1,53 @@
+# Build output
+os-build/out/
+os-build/work/
+os-build/chroot/
+*.iso
+*.squashfs
+*.img
+SHA256SUMS
+SHA3-256SUMS
+*.manifest
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.env
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Generated keys and precinct session material
+keys/
+*.sk
+*.pk
+*.priv
+*.secret
+var/
+session_data/
+ui/session_data/
+
+# Generated ballots, tapes, and export bundles
+demo/generated/
+demo/output/
+*.bundle.json
+exports/
+
+# Temp files
+tmp/
+temp/
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -1,0 +1,62 @@
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_os_build_policy_check_passes():
+    result = subprocess.run(
+        [str(ROOT / "os-build" / "verify-image.sh"), "--policy"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "policy check PASS" in result.stdout
+
+
+def test_packages_list_omits_network_stack():
+    text = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
+    for forbidden in ("network-manager", "wpasupplicant", "openssh-server", "bluez"):
+        assert forbidden not in text
+
+
+def test_touchscreen_kiosk_packages_and_xinitrc_flags():
+    packages = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
+    for required in (
+        "xserver-xorg",
+        "xserver-xorg-input-libinput",
+        "xserver-xorg-input-evdev",
+        "x11-xserver-utils",
+        "unclutter",
+    ):
+        assert required in packages
+    xinitrc = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    for flag in (
+        "xset s off",
+        "xset -dpms",
+        "xset s noblank",
+        "--touch-events=enabled",
+        "--disable-pinch",
+        "--overscroll-history-navigation=0",
+        "--noerrdialogs",
+        "--disable-infobars",
+        "--disable-session-crashed-bubble",
+        "--check-for-update-interval=31536000",
+    ):
+        assert flag in xinitrc
+
+
+def test_production_runtime_has_no_simulated_scanner():
+    scanner = (ROOT / "tabulator" / "scanner.py").read_text(encoding="utf-8")
+    session = (ROOT / "tabulator" / "session.py").read_text(encoding="utf-8")
+    ui_files = list((ROOT / "ui").rglob("*"))
+    ui_text = "\n".join(
+        path.read_text(encoding="utf-8") for path in ui_files if path.is_file() and path.suffix in {".py", ".js", ".html"}
+    )
+    for blob in (scanner, session, ui_text):
+        assert "DemoScanner" not in blob
+        assert "generate_ballot" not in blob
+        assert "sample_deck" not in blob
+    assert not (ROOT / "tabulator" / "generate_ballot.py").exists()
+    assert (ROOT / "tests" / "generate_ballot.py").exists()

@@ -1,0 +1,48 @@
+# Republic Ballot OS pinned live-image package list.
+# Network managers, SSH, Bluetooth, and wireless firmware are intentionally absent.
+# Build against snapshot.debian.org so package versions stay reproducible.
+
+# Base live system
+live-boot
+live-config
+live-config-systemd
+linux-image-amd64
+systemd-sysv
+udev
+dbus
+busybox
+
+# Local console and kiosk display
+xserver-xorg
+xserver-xorg-video-all
+xserver-xorg-input-libinput
+xserver-xorg-input-evdev
+x11-xserver-utils
+xinit
+openbox
+unclutter
+chromium
+
+# Optical scanning and paper audit printing
+sane-utils
+libsane1
+libsane-common
+cups
+cups-client
+ipp-usb
+printer-driver-gutenprint
+
+# Tabulator runtime
+python3
+python3-venv
+python3-pip
+python3-pil
+python3-numpy
+fonts-liberation
+fonts-dejavu-core
+
+# Integrity tooling
+coreutils
+squashfs-tools
+openssl
+ca-certificates
