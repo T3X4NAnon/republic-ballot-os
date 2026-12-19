@@ -52,7 +52,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 
 | Risk | Reference control |
 | --- | --- |
-| Remote intrusion | No NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, or wireless firmware; kernel NIC and Wi-Fi modules blacklisted |
+| Remote intrusion | No NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, or wireless firmware; kernel NIC and Wi-Fi modules blacklisted; `avahi-daemon`, `cups-browsed`, and `saned` masked; CUPS and `ipp-usb` bound to localhost |
 | Persistent malware | Read-only SquashFS root; writes land in a RAM overlay and disappear at power-off |
 | Record tampering | Append-only SHA3-256 hash chain for system/session audit events; ML-DSA-65 signatures on shuffled CVR sets |
 | Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` per batch and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
@@ -120,6 +120,9 @@ the results on the opening zero tape envelope.
 - [ ] `lsmod` shows no Ethernet, Wi-Fi, or Bluetooth modules
 - [ ] `ip link` shows only `lo`, or networking tools are absent
 - [ ] NetworkManager, wpa_supplicant, sshd, and bluetoothd are not installed
+- [ ] `avahi-daemon`, `cups-browsed`, and `saned` are masked or absent
+- [ ] CUPS listens only on localhost; printer browsing is off
+- [ ] USB scanners and printers enumerate locally; no LAN or mDNS discovery is required
 - [ ] Kiosk UI is reachable only at `http://127.0.0.1:8080`
 - [ ] Requests with a foreign `Host` header or without the kiosk bearer token
       are rejected

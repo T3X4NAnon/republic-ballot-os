@@ -1,0 +1,8 @@
+[Unit]
+Description=Register local USB and IPP-USB printers and scanners
+After=cups.service
+Wants=cups.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rbo-usb-peripherals.sh

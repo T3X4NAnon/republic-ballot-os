@@ -1,6 +1,9 @@
 # Republic Ballot OS pinned live-image package list.
 # Network managers, SSH, Bluetooth, and wireless firmware are intentionally absent.
 # Build against snapshot.debian.org so package versions stay reproducible.
+# Every name below is Debian Bookworm main on
+# https://snapshot.debian.org/archive/debian/20250601T000000Z/ (amd64).
+# contrib, non-free, and non-free-firmware packages are not used.
 
 # Base live system
 live-boot
@@ -23,14 +26,45 @@ openbox
 unclutter
 chromium
 
-# Optical scanning and paper audit printing
+# Optical scanning: native USB SANE backends plus driverless eSCL over IPP-USB.
+# sane-airscan talks to localhost ipp-usb endpoints. Avahi client libraries may
+# be present; avahi-daemon is masked so no mDNS listener runs.
+# libsane-hpaio covers HP multifunction scanners over USB. Full hplip is omitted
+# because it depends on wget and a desktop stack the live image does not need.
 sane-utils
 libsane1
 libsane-common
+sane-airscan
+libsane-hpaio
+ipp-usb
+
+# Paper audit printing: local CUPS, IPP Everywhere filters, and open-source
+# PPD/raster/PostScript drivers for county and state office fleets.
+# cups-browsed is not installed. CUPS listens on localhost and the local socket.
 cups
 cups-client
-ipp-usb
+cups-filters
+openprinting-ppds
+foomatic-db-compressed-ppds
 printer-driver-gutenprint
+printer-driver-hpcups
+printer-driver-hpijs
+hpijs-ppds
+printer-driver-postscript-hp
+printer-driver-brlaser
+printer-driver-splix
+printer-driver-pxljr
+printer-driver-foo2zjs
+printer-driver-escpr
+printer-driver-c2esp
+printer-driver-cjet
+printer-driver-m2300w
+printer-driver-min12xxw
+printer-driver-pnm2ppa
+printer-driver-ptouch
+printer-driver-sag-gdi
+printer-driver-fujixerox
+printer-driver-oki
 
 # Tabulator runtime
 python3

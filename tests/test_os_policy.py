@@ -16,9 +16,78 @@ def test_os_build_policy_check_passes():
 
 
 def test_packages_list_omits_network_stack():
-    text = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
-    for forbidden in ("network-manager", "wpasupplicant", "openssh-server", "bluez"):
-        assert forbidden not in text
+    listed = {
+        line.strip()
+        for line in (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for forbidden in (
+        "network-manager",
+        "wpasupplicant",
+        "openssh-server",
+        "bluez",
+        "cups-browsed",
+        "avahi-daemon",
+        "hplip",
+        "wget",
+    ):
+        assert forbidden not in listed
+
+
+def test_offline_scanner_and_printer_driver_packages():
+    packages = (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8")
+    for required in (
+        "sane-utils",
+        "libsane1",
+        "libsane-common",
+        "sane-airscan",
+        "libsane-hpaio",
+        "ipp-usb",
+        "cups",
+        "cups-client",
+        "cups-filters",
+        "openprinting-ppds",
+        "foomatic-db-compressed-ppds",
+        "printer-driver-gutenprint",
+        "printer-driver-hpcups",
+        "printer-driver-postscript-hp",
+        "printer-driver-brlaser",
+        "printer-driver-splix",
+        "printer-driver-pxljr",
+        "printer-driver-foo2zjs",
+        "printer-driver-escpr",
+        "printer-driver-c2esp",
+        "printer-driver-m2300w",
+        "printer-driver-min12xxw",
+        "printer-driver-pnm2ppa",
+        "printer-driver-ptouch",
+        "printer-driver-sag-gdi",
+        "printer-driver-fujixerox",
+    ):
+        assert required in packages
+    hardware = (ROOT / "docs" / "HARDWARE.md").read_text(encoding="utf-8")
+    assert "ipp-usb" in hardware
+    assert "sane-airscan" in hardware
+    assert "HP" in hardware
+    assert "Brother" in hardware
+    cupsd = (ROOT / "os-build" / "overlay" / "etc" / "cups" / "cupsd.conf").read_text(encoding="utf-8")
+    assert "Listen localhost:631" in cupsd
+    assert "Browsing Off" in cupsd
+    ipp = (ROOT / "os-build" / "overlay" / "etc" / "ipp-usb" / "ipp-usb.conf").read_text(encoding="utf-8")
+    assert "dns-sd = disable" in ipp
+    assert "interface = loopback" in ipp
+    airscan = (ROOT / "os-build" / "overlay" / "etc" / "sane.d" / "airscan.conf").read_text(encoding="utf-8")
+    assert "discovery = disable" in airscan
+    assert "ws-discovery = off" in airscan
+    for unit in (
+        "avahi-daemon.service",
+        "avahi-daemon.socket",
+        "cups-browsed.service",
+        "saned.socket",
+    ):
+        mask = ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / unit
+        assert mask.is_symlink()
+        assert mask.readlink().as_posix() == "/dev/null"
 
 
 def test_touchscreen_kiosk_packages_and_xinitrc_flags():
