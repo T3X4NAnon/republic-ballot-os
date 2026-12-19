@@ -9,6 +9,8 @@ from typing import Any
 
 from crypto.audit_log import utc_now
 
+PRINT_TIMEOUT = 60
+
 
 def format_fingerprint(fingerprint: str) -> str:
     """Group a hex fingerprint so witnesses can compare it by eye."""
@@ -122,9 +124,30 @@ def emit_receipt(text: str, output_path: str | Path, *, printer: str | None = No
     if shutil.which("lp"):
         command = ["lp"]
         if printer:
+            if printer.startswith("-"):
+                return {
+                    "path": str(path),
+                    "printed": False,
+                    "detail": "refusing unsafe printer name",
+                    "preview": text,
+                }
             command.extend(["-d", printer])
-        command.append(str(path))
-        result = subprocess.run(command, check=False, capture_output=True, text=True)
+        command.extend(["--", str(path)])
+        try:
+            result = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=PRINT_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "path": str(path),
+                "printed": False,
+                "detail": "lp timed out",
+                "preview": text,
+            }
         printed = result.returncode == 0
         detail = result.stdout.strip() or result.stderr.strip() or ("printed" if printed else "lp failed")
     return {"path": str(path), "printed": printed, "detail": detail, "preview": text}

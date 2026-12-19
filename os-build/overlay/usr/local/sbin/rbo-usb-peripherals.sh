@@ -6,16 +6,83 @@
 set -eu
 
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-AIRSCAN_DROPIN="/etc/sane.d/airscan.d/rbo-usb.conf"
+AIRSCAN_DIR="/etc/sane.d/airscan.d"
+AIRSCAN_DROPIN="${AIRSCAN_DIR}/rbo-usb.conf"
 STATE_DIR="/var/ipp-usb/dev"
+LOCK_FILE="/run/rbo-usb-peripherals.lock"
 DEFAULT_SET=0
+tmp_airscan=""
+tmp_lpinfo=""
 
 log() {
   echo "rbo-usb-peripherals: $*"
 }
 
+# Invoked by the EXIT trap below.
+# shellcheck disable=SC2317
+cleanup() {
+  if [ -n "${tmp_airscan}" ]; then
+    rm -f "${tmp_airscan}"
+  fi
+  if [ -n "${tmp_lpinfo}" ]; then
+    rm -f "${tmp_lpinfo}"
+  fi
+}
+
+trap cleanup EXIT
+
+# Serialize concurrent path-unit and udev triggers.
+mkdir -p /run
+exec 9>"${LOCK_FILE}"
+if ! flock -w 30 9; then
+  log "another USB registration is still running"
+  exit 0
+fi
+
 sanitize_queue() {
-  printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-48
+  cleaned="$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-48)"
+  while [ -n "${cleaned}" ]; do
+    case "${cleaned}" in
+      -*|_* ) cleaned="${cleaned#?}" ;;
+      *) break ;;
+    esac
+  done
+  if [ -z "${cleaned}" ]; then
+    cleaned="rboUsb"
+  fi
+  printf '%s' "${cleaned}"
+}
+
+sanitize_airscan_name() {
+  printf '%s' "$1" | tr -cd 'A-Za-z0-9 ._()-' | cut -c1-48
+}
+
+valid_ipp_usb_port() {
+  port="$1"
+  case "${port}" in
+    ''|0*|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#port}" -eq 5 ] || return 1
+  [ "${port}" -ge 60000 ] && [ "${port}" -le 65535 ]
+}
+
+valid_local_usb_uri() {
+  uri="$1"
+  [ -n "${uri}" ] || return 1
+  case "${uri}" in
+    -*) return 1 ;;
+  esac
+  printf '%s' "${uri}" | grep -Eq '^[A-Za-z0-9._~:/?#@!+,=%-]+$' || return 1
+  printf '%s' "${uri}" | grep -Eq '^(usb://.+|hp:/usb/.+|gutenprint[^[:space:]]*usb[:/].+)$'
+}
+
+safe_model_string() {
+  model="$1"
+  [ -n "${model}" ] || return 1
+  case "${model}" in
+    -*) return 1 ;;
+  esac
+  printf '%s' "${model}" | grep -Eq '^[A-Za-z0-9 ._()+/-]+$'
 }
 
 wait_for_cups() {
@@ -67,8 +134,11 @@ add_usb_queue() {
     return 0
   fi
   driver=""
-  if [ -n "${model}" ] && command -v lpinfo >/dev/null 2>&1; then
+  if safe_model_string "${model}" && command -v lpinfo >/dev/null 2>&1; then
     driver="$(lpinfo --make-and-model "${model}" -m 2>/dev/null | awk 'NR==1 { print $1 }')"
+    case "${driver}" in
+      ''|-*|*[!A-Za-z0-9._:/-]*) driver="" ;;
+    esac
   fi
   if [ -n "${driver}" ] && lpadmin -p "${queue}" -E -v "${uri}" -m "${driver}" >/dev/null 2>&1; then
     log "added USB queue ${queue} with driver ${driver}"
@@ -85,54 +155,53 @@ add_usb_queue() {
 }
 
 register_ipp_usb() {
-  mkdir -p /etc/sane.d/airscan.d
-  tmp_airscan="$(mktemp)"
+  mkdir -p "${AIRSCAN_DIR}"
+  tmp_airscan="$(mktemp "${AIRSCAN_DIR}/rbo-usb.conf.XXXXXX")"
   {
     echo "# Generated at runtime from IPP-USB localhost endpoints."
     echo "[devices]"
   } > "${tmp_airscan}"
 
-  if [ ! -d "${STATE_DIR}" ]; then
-    mv "${tmp_airscan}" "${AIRSCAN_DROPIN}"
-    return 0
+  if [ -d "${STATE_DIR}" ]; then
+    for state in "${STATE_DIR}"/*.state; do
+      [ -f "${state}" ] || continue
+      port="$(sed -n 's/^[[:space:]]*http-port[[:space:]]*=[[:space:]]*//p' "${state}" | head -n1 | tr -d '[:space:]')"
+      raw_name="$(sed -n 's/^[[:space:]]*dns-sd-name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${state}" | head -n1)"
+      if ! valid_ipp_usb_port "${port}"; then
+        log "skipping IPP-USB state with invalid port"
+        continue
+      fi
+      name="$(sanitize_airscan_name "${raw_name}")"
+      if [ -z "${name}" ]; then
+        name="IPP-USB-${port}"
+      fi
+      queue="$(sanitize_queue "rbo-${name}-${port}")"
+      add_ipp_queue "${queue}" "ipp://localhost:${port}/ipp/print" || true
+      printf '"%s" = http://127.0.0.1:%s/eSCL, eSCL\n' "${name}" "${port}" >> "${tmp_airscan}"
+      log "registered eSCL scanner ${name} on 127.0.0.1:${port}"
+    done
   fi
 
-  for state in "${STATE_DIR}"/*.state; do
-    [ -f "${state}" ] || continue
-    port="$(sed -n 's/^[[:space:]]*http-port[[:space:]]*=[[:space:]]*//p' "${state}" | head -n1 | tr -d '[:space:]')"
-    name="$(sed -n 's/^[[:space:]]*dns-sd-name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p' "${state}" | head -n1)"
-    [ -n "${port}" ] || continue
-    case "${port}" in
-      ''|*[!0-9]*) continue ;;
-    esac
-    [ -n "${name}" ] || name="IPP-USB-${port}"
-    queue="$(sanitize_queue "rbo-${name}-${port}")"
-    add_ipp_queue "${queue}" "ipp://localhost:${port}/ipp/print" || true
-    printf '"%s" = http://127.0.0.1:%s/eSCL, eSCL\n' "${name}" "${port}" >> "${tmp_airscan}"
-    log "registered eSCL scanner ${name} on 127.0.0.1:${port}"
-  done
-
-  mv "${tmp_airscan}" "${AIRSCAN_DROPIN}"
+  chmod 0644 "${tmp_airscan}"
+  mv -f "${tmp_airscan}" "${AIRSCAN_DROPIN}"
+  tmp_airscan=""
 }
 
 register_classic_usb() {
   command -v lpinfo >/dev/null 2>&1 || return 0
-  tmp_lpinfo="$(mktemp)"
+  tmp_lpinfo="$(mktemp /run/rbo-lpinfo.XXXXXX)"
   lpinfo -v >"${tmp_lpinfo}" 2>/dev/null || true
   while read -r kind uri rest; do
     [ "${kind}" = "direct" ] || continue
-    case "${uri}" in
-      usb://*|hp:/usb/*|gutenprint*usb*)
-        ;;
-      *)
-        continue
-        ;;
-    esac
+    if ! valid_local_usb_uri "${uri}"; then
+      continue
+    fi
     queue="$(sanitize_queue "rbo-$(printf '%s' "${uri}" | sed 's/[^A-Za-z0-9._-]/_/g')")"
     model="$(printf '%s' "${rest}" | sed 's/^"//; s/"$//')"
     add_usb_queue "${queue}" "${uri}" "${model}" || true
   done < "${tmp_lpinfo}"
   rm -f "${tmp_lpinfo}"
+  tmp_lpinfo=""
 }
 
 if ! wait_for_cups; then

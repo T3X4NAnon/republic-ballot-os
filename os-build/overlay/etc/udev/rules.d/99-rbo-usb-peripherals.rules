@@ -1,7 +1,7 @@
 # Republic Ballot OS — local USB printers, scanners, and IPP-USB MFPs.
 # These rules only start the localhost registration helper. They do not
 # automount storage and they do not enable any network discovery service.
+# Printer class 07 already covers IPP-over-USB interfaces.
 
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:07*:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-peripherals.service"
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:06*:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-peripherals.service"
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:070104:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-peripherals.service"

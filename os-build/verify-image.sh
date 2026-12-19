@@ -59,7 +59,8 @@ policy_check() {
     printer-driver-brlaser printer-driver-splix printer-driver-pxljr \
     printer-driver-foo2zjs printer-driver-escpr printer-driver-c2esp \
     printer-driver-m2300w printer-driver-min12xxw printer-driver-pnm2ppa \
-    printer-driver-ptouch printer-driver-sag-gdi printer-driver-fujixerox; do
+    printer-driver-ptouch printer-driver-sag-gdi printer-driver-fujixerox \
+    printer-driver-oki; do
     if ! grep -Eiq "^${pkg}$" "${PACKAGES}"; then
       echo "MISSING required package: ${pkg}" >&2
       failed=1
@@ -268,6 +269,15 @@ policy_check() {
     echo "MISSING: cupsd.conf must Listen localhost:631 and set Browsing Off" >&2
     failed=1
   fi
+  if ! grep -q '^WebInterface No$' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
+    echo "MISSING: cupsd.conf must set WebInterface No" >&2
+    failed=1
+  fi
+  if ! grep -q '^ListenStream=$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf" \
+    || ! grep -q '^ListenStream=127.0.0.1:631$' "${BUILD_DIR}/overlay/etc/systemd/system/cups.socket.d/localhost.conf"; then
+    echo "MISSING: cups.socket drop-in must reset ListenStream= and bind 127.0.0.1:631" >&2
+    failed=1
+  fi
   if grep -Eq 'Listen[[:space:]]+[^l/]|Port[[:space:]]+631|0\.0\.0\.0' "${BUILD_DIR}/overlay/etc/cups/cupsd.conf"; then
     echo "FORBIDDEN: cupsd.conf must not listen on a non-local address" >&2
     failed=1
@@ -289,6 +299,36 @@ policy_check() {
   if grep -RInE 'avahi-browse|cups-browsed|0\.0\.0\.0' \
     "${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-peripherals.sh"; then
     echo "FORBIDDEN: USB helper must not browse the network" >&2
+    failed=1
+  fi
+  helper="${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-peripherals.sh"
+  for token in \
+    'flock -w 30' \
+    '/run/rbo-usb-peripherals.lock' \
+    'sanitize_airscan_name' \
+    'valid_ipp_usb_port' \
+    '60000' \
+    '65535' \
+    'chmod 0644' \
+    'trap cleanup EXIT' \
+    'valid_local_usb_uri'; do
+    if ! grep -Fq -- "${token}" "${helper}"; then
+      echo "MISSING: USB helper hardening token: ${token}" >&2
+      failed=1
+    fi
+  done
+  if grep -q '070104' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-usb-peripherals.rules"; then
+    echo "FORBIDDEN: redundant IPP-USB udev match *:070104:* must be removed" >&2
+    failed=1
+  fi
+  if ! grep -q 'timeout=SCAN_TIMEOUT' "${ROOT}/tabulator/scanner.py" \
+    || ! grep -q -- '--device-name=' "${ROOT}/tabulator/scanner.py"; then
+    echo "MISSING: scanner.py must use option-safe scanimage arguments and a timeout" >&2
+    failed=1
+  fi
+  if ! grep -q 'timeout=PRINT_TIMEOUT' "${ROOT}/tabulator/printer.py" \
+    || ! grep -q '"--"' "${ROOT}/tabulator/printer.py"; then
+    echo "MISSING: printer.py must pass -- before the receipt path and use a timeout" >&2
     failed=1
   fi
   if [[ ! -f "${ROOT}/docs/HARDWARE.md" ]]; then

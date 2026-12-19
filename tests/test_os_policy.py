@@ -63,6 +63,7 @@ def test_offline_scanner_and_printer_driver_packages():
         "printer-driver-ptouch",
         "printer-driver-sag-gdi",
         "printer-driver-fujixerox",
+        "printer-driver-oki",
     ):
         assert required in packages
     hardware = (ROOT / "docs" / "HARDWARE.md").read_text(encoding="utf-8")
@@ -73,6 +74,23 @@ def test_offline_scanner_and_printer_driver_packages():
     cupsd = (ROOT / "os-build" / "overlay" / "etc" / "cups" / "cupsd.conf").read_text(encoding="utf-8")
     assert "Listen localhost:631" in cupsd
     assert "Browsing Off" in cupsd
+    assert "WebInterface No" in cupsd
+    socket_dropin = (
+        ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / "cups.socket.d" / "localhost.conf"
+    ).read_text(encoding="utf-8")
+    assert "\nListenStream=\n" in socket_dropin
+    assert "ListenStream=127.0.0.1:631" in socket_dropin
+    helper = (ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "rbo-usb-peripherals.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "flock -w 30" in helper
+    assert "sanitize_airscan_name" in helper
+    assert "valid_ipp_usb_port" in helper
+    assert "chmod 0644" in helper
+    udev = (ROOT / "os-build" / "overlay" / "etc" / "udev" / "rules.d" / "99-rbo-usb-peripherals.rules").read_text(
+        encoding="utf-8"
+    )
+    assert "070104" not in udev
     ipp = (ROOT / "os-build" / "overlay" / "etc" / "ipp-usb" / "ipp-usb.conf").read_text(encoding="utf-8")
     assert "dns-sd = disable" in ipp
     assert "interface = loopback" in ipp
