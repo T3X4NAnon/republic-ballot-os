@@ -62,6 +62,9 @@ def test_index_and_static_assets_are_offline():
     assert "demo" not in js.text.lower()
     assert "Authorization" in js.text
     assert "fingerprint-pill" in js.text
+    assert "innerHTML" not in js.text
+    assert "textContent" in js.text
+    assert "createElement" in js.text
 
 
 def test_status_reports_integrity_and_airgap():

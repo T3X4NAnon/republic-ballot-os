@@ -7,6 +7,8 @@ BUILD_DIR="${ROOT}/os-build"
 PACKAGES="${BUILD_DIR}/packages.list"
 BLACKLIST="${BUILD_DIR}/modprobe.d/no-network.conf"
 LIBOQS_PIN="${BUILD_DIR}/liboqs.pin"
+CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
+SNAPSHOT_FLOOR_STAMP="20261129T000000Z"
 
 FORBIDDEN_PACKAGES=(
   network-manager
@@ -228,6 +230,42 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking Bookworm snapshot pin and CUPS LTS floor"
+  if grep -q '20250601T000000Z' "${BUILD_DIR}/build-iso.sh" "${ROOT}/README.md"; then
+    echo "FORBIDDEN: Bookworm snapshot pin is still 20250601T000000Z" >&2
+    failed=1
+  fi
+  if ! grep -q 'debian-security' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must install packages from debian-security; Bookworm LTS CUPS updates are not in the main debian archive" >&2
+    failed=1
+  fi
+  if ! grep -q "${CUPS_VERSION_FLOOR}" "${BUILD_DIR}/build-iso.sh" || ! grep -q "${CUPS_VERSION_FLOOR}" "${BUILD_DIR}/verify-image.sh"; then
+    echo "MISSING: cups version floor ${CUPS_VERSION_FLOOR} (DLA-4952-1)" >&2
+    failed=1
+  fi
+  snapshot_stamp="$(grep -E '^SNAPSHOT_STAMP=' "${BUILD_DIR}/build-iso.sh" | head -n1 | sed -E 's/.*:-([0-9]{8}T[0-9]{6}Z).*/\1/')"
+  security_stamp="$(grep -E '^SECURITY_SNAPSHOT_STAMP=' "${BUILD_DIR}/build-iso.sh" | head -n1 | sed -E 's/.*:-([0-9]{8}T[0-9]{6}Z).*/\1/')"
+  if [[ -z "${snapshot_stamp}" || "${snapshot_stamp}" < "${SNAPSHOT_FLOOR_STAMP}" ]]; then
+    echo "MISSING: debian snapshot stamp must be on or after 2026-11-29 (DLA-4952-1); got '${snapshot_stamp}'" >&2
+    failed=1
+  fi
+  if [[ -z "${security_stamp}" || "${security_stamp}" < "${SNAPSHOT_FLOOR_STAMP}" ]]; then
+    echo "MISSING: debian-security snapshot stamp must be on or after 2026-11-29 (DLA-4952-1); got '${security_stamp}'" >&2
+    failed=1
+  fi
+  if grep -E '^[^#]*RUN\+=' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-data.rules"; then
+    echo "FORBIDDEN: udev must not run the RBO_DATA mount helper from a RUN rule" >&2
+    failed=1
+  fi
+  if ! grep -q 'SYSTEMD_WANTS' "${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-data.rules"; then
+    echo "MISSING: udev must trigger rbo-data-mount.service via SYSTEMD_WANTS" >&2
+    failed=1
+  fi
+  if ! grep -q 'nosuid,nodev,noexec' "${BUILD_DIR}/overlay/usr/local/sbin/mount-rbo-data.sh"; then
+    echo "MISSING: RBO_DATA mount options nosuid,nodev,noexec" >&2
+    failed=1
+  fi
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1
@@ -312,6 +350,32 @@ inspect_squashfs() {
     echo "live image contains the pure-Python dilithium-py signer" >&2
     rm -rf "${tmp}"
     exit 1
+  fi
+  dpkg_status="${tmp}/root/var/lib/dpkg/status"
+  if [[ -f "${dpkg_status}" ]] && grep -q '^Package: cups$' "${dpkg_status}"; then
+    cups_version="$(python3 - "${dpkg_status}" <<'PY'
+import pathlib, sys
+status = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+package = None
+version = None
+for line in status.splitlines():
+    if line.startswith("Package: "):
+        package = line.split(": ", 1)[1]
+        version = None
+    elif line.startswith("Version: ") and package == "cups":
+        version = line.split(": ", 1)[1]
+        break
+if not version:
+    raise SystemExit("cups is installed but Version is missing from dpkg status")
+print(version)
+PY
+)"
+    if ! dpkg --compare-versions "${cups_version}" ge "${CUPS_VERSION_FLOOR}"; then
+      echo "live image cups ${cups_version} is older than ${CUPS_VERSION_FLOOR}" >&2
+      rm -rf "${tmp}"
+      exit 1
+    fi
+    echo "installed cups ${cups_version} (>= ${CUPS_VERSION_FLOOR})"
   fi
   rm -rf "${tmp}"
   echo "squashfs inspection PASS"

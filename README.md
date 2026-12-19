@@ -106,7 +106,11 @@ python3 -m venv .venv
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The kiosk page receives a
-per-boot bearer token automatically; poll workers do not type it.
+per-boot bearer token automatically; poll workers do not type it. That token
+keeps the Chromium session tap-only. It is not a defense against another
+process already running on the single-user kiosk: any local client that can
+open `http://127.0.0.1:8080/` can read the token from the page. See
+[SECURITY.md](SECURITY.md) for the local-kiosk threat model.
 
 1. Confirm the integrity, air-gap, and public-key fingerprint status strip.
 2. Tap **Open precinct and print zero tape**. Witnesses compare the full
@@ -162,8 +166,10 @@ Use a UPS plus two sticks, or one dual-partition stick:
 | Writable `RBO_DATA` stick or data partition | Signed batch checkpoints |
 
 Set `RBO_DATA_DIR`, or insert media labeled `RBO_DATA`. The live image mounts
-**only** that label at `/mnt/rbo-data` and leaves random USB storage
-unmounted. See [os-build/RBO_DATA.md](os-build/RBO_DATA.md).
+**only** that label at `/mnt/rbo-data` with `nosuid,nodev,noexec` and leaves
+random USB storage unmounted. Hotplug asks systemd to start
+`rbo-data-mount.service` instead of running the mount helper directly from
+udev. See [os-build/RBO_DATA.md](os-build/RBO_DATA.md).
 
 Every `RBO_BATCH_SIZE` ballots (default 25) the kiosk writes an fsync-flushed,
 ML-DSA-65-signed, shuffled checkpoint (`batch_0001.json`, `batch_0002.json`,
@@ -176,11 +182,18 @@ completed checkpoint must be rescanned; paper remains the source of truth.
 ## Localhost API hardening
 
 FastAPI/uvicorn binds only to `127.0.0.1`. The kiosk rejects any `Host`
-header other than `127.0.0.1:8080` or `localhost:8080`, disables CORS, and
-requires a per-boot bearer token generated with `secrets.token_urlsafe(32)`.
-The token is injected into the kiosk page so the Chromium session stays
-tap-only and seamless. Unauthenticated local scripts cannot trigger
-tabulator actions.
+header other than `127.0.0.1:8080` or `localhost:8080`, disables CORS,
+rejects unexpected `Origin` values, rejects browser `Sec-Fetch-Site:
+cross-site` requests, and requires a per-boot bearer token generated with
+`secrets.token_urlsafe(32)` on `/api/` routes. The token is injected into
+the kiosk page so the Chromium session stays tap-only and seamless.
+
+This is a **single-user, localhost, read-only Chromium kiosk**. The token
+and fetch-site checks reduce browser CSRF and DNS-rebinding risk. They do
+**not** authenticate one local process against another. A program already
+running as the kiosk user can `GET /`, read
+`<meta name="rbo-kiosk-token">`, and call the API. Physical control of the
+precinct machine is the trust boundary for that case.
 
 ## Reproducible ISO build
 
@@ -188,6 +201,18 @@ The image builder uses Debian `minbase`, a pinned package list, and
 `SOURCE_DATE_EPOCH`. `debootstrap --variant=minbase` does not pre-create
 `/etc/modprobe.d/`, so the builder installs the network-module blacklist with
 `install -D`.
+
+The default pins are the verified 2026-12-19 `snapshot.debian.org` archives
+`debian/20261219T143539Z` and `debian-security/20261219T173317Z`. Bookworm
+is on LTS: the main `debian` snapshot still publishes `cups`
+`2.4.2-3+deb12u9`, while `debian-security` publishes `2.4.2-3+deb12u11`.
+The builder therefore adds the security mirror after debootstrap and refuses
+to continue if installed `cups` is older than DLA-4952-1
+`2.4.2-3+deb12u10`. `verify-image.sh --image` repeats that floor against
+the SquashFS `dpkg` status. DLA-4952-1 is documented as covering
+CVE-2025-58436, CVE-2025-61915, and CVE-2026-27447. CVE-2026-34990 is a
+separate CUPS issue and is **not** claimed fixed by `2.4.2-3+deb12u10` or
+`2.4.2-3+deb12u11`; see [SECURITY.md](SECURITY.md).
 
 The builder compiles pinned `liboqs` 0.17.0 from a SHA-256-verified upstream
 tarball on the build host and copies only the runtime shared library into the
@@ -200,7 +225,9 @@ records are missing.
 ```bash
 sudo apt-get install debootstrap squashfs-tools xorriso grub-pc-bin \
   grub-efi-amd64-bin mtools cmake gcc make
-sudo SOURCE_DATE_EPOCH=1767225600 MIRROR=https://snapshot.debian.org/archive/debian/20250601T000000Z/ \
+sudo SOURCE_DATE_EPOCH=1767225600 \
+  MIRROR=https://snapshot.debian.org/archive/debian/20261219T143539Z/ \
+  SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/20261219T173317Z/ \
   os-build/build-iso.sh
 os-build/verify-image.sh --policy
 os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.2-amd64.iso

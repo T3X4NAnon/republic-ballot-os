@@ -44,6 +44,10 @@ The live image ships:
 - `/etc/systemd/system/rbo-data-mount.service`
 - `/etc/udev/rules.d/99-rbo-data.rules`
 
-`rbo-data-mount.service` runs before the kiosk. The udev rule mounts
-`RBO_DATA` if the stick is inserted after boot and marks other USB storage
-with `UDISKS_IGNORE=1`. The OS boot partition is never remounted writable.
+`rbo-data-mount.service` runs before the kiosk. The udev rule sets
+`ENV{SYSTEMD_WANTS}+=rbo-data-mount.service` so systemd, not a udev `RUN+=`
+helper, mounts `RBO_DATA` if the stick is inserted after boot. Other USB
+storage is marked with `UDISKS_IGNORE=1`. The mount helper accepts only a
+resolved `/dev` block device labeled `RBO_DATA`, refuses symlink mountpoints
+and stamp files, and mounts with `rw,nosuid,nodev,noexec`. The OS boot
+partition is never remounted writable.

@@ -61,6 +61,14 @@ def test_build_iso_installs_modprobe_dir_and_localhost_hardening():
     assert "CORSMiddleware" not in app
     assert (ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "mount-rbo-data.sh").exists()
     assert (ROOT / "os-build" / "RBO_DATA.md").exists()
+    rules = (ROOT / "os-build" / "overlay" / "etc" / "udev" / "rules.d" / "99-rbo-data.rules").read_text(encoding="utf-8")
+    mount = (ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "mount-rbo-data.sh").read_text(encoding="utf-8")
+    service = (ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / "rbo-data-mount.service").read_text(encoding="utf-8")
+    assert "SYSTEMD_WANTS" in rules
+    assert "RUN+=" not in rules
+    assert "nosuid,nodev,noexec" in mount
+    assert "readlink -f" in mount
+    assert "RemainAfterExit=yes" not in service
 
 
 def test_runtime_uses_liboqs_and_hybrid_iso_policy():
@@ -83,6 +91,16 @@ def test_runtime_uses_liboqs_and_hybrid_iso_policy():
     assert "grub-mkrescue" in build
     assert "eltorito.img" not in build
     assert "Fallback ISO" not in build
+    assert "20250601T000000Z" not in build
+    assert "20261219T143539Z" in build
+    assert "20261219T173317Z" in build
+    assert "debian-security" in build
+    assert "2.4.2-3+deb12u10" in build
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    assert "20250601T000000Z" not in readme
+    assert "CVE-2026-34990" in security
+    assert "2.4.2-3+deb12u10" in security
 
 
 def test_production_runtime_has_no_simulated_scanner():

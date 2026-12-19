@@ -22,6 +22,7 @@ WORK = ROOT / "var" / "session"
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
+ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
 KIOSK_VERSION = "0.1.2"
 
@@ -52,9 +53,21 @@ async def harden_localhost(request: Request, call_next):
     if request.method == "OPTIONS":
         return JSONResponse({"error": "CORS is disabled"}, status_code=405)
 
+    origin = request.headers.get("origin", "").strip()
+    if origin and origin not in ALLOWED_ORIGINS:
+        return JSONResponse({"error": "invalid Origin header"}, status_code=403)
+
+    fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
     if request.url.path.startswith("/api/"):
+        # Browser calls from the kiosk page send same-origin. Non-browser
+        # clients such as pytest omit the header; a forged header is still
+        # not a local-process authentication boundary.
+        if fetch_site and fetch_site != "same-origin":
+            return JSONResponse({"error": "cross-site API requests are rejected"}, status_code=403)
         if not _token_ok(request):
             return JSONResponse({"error": "kiosk token required"}, status_code=401)
+    elif fetch_site == "cross-site":
+        return JSONResponse({"error": "cross-site kiosk page requests are rejected"}, status_code=403)
 
     response = await call_next(request)
     if "access-control-allow-origin" in response.headers:
