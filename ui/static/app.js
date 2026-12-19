@@ -118,6 +118,16 @@ function renderStatus(payload) {
     meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
   }
   setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
+  if (session.rbo_data_active) {
+    const recovered = session.prior_parts_recovered == null ? 0 : session.prior_parts_recovered;
+    setPill(
+      "recovery-pill",
+      "Prior parts recovered: " + recovered + " ballots",
+      session.prior_parts_ok ? "ok" : "bad"
+    );
+  } else {
+    setPill("recovery-pill", "Prior parts recovered: RBO_DATA not mounted", "warn");
+  }
   if (session.public_key_fingerprint) {
     setPill(
       "fingerprint-pill",
@@ -246,10 +256,14 @@ document.getElementById("open-btn").addEventListener("click", async () => {
 
 async function scan() {
   const errorBox = document.getElementById("scan-error");
+  const acceptBox = document.getElementById("accept-status");
   errorBox.hidden = true;
+  acceptBox.hidden = true;
   try {
     const result = await api("/api/scan", { method: "POST" });
     await renderCvr(result);
+    acceptBox.hidden = false;
+    acceptBox.textContent = result.accept_message || "ACCEPTED";
     await refresh();
   } catch (error) {
     errorBox.hidden = false;

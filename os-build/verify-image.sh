@@ -169,8 +169,16 @@ policy_check() {
     echo "MISSING: RBO_DATA Election Day data directory support" >&2
     failed=1
   fi
-  if ! grep -q 'batch_' "${ROOT}/tabulator/session.py" || ! grep -q 'write_fsync' "${ROOT}/tabulator/session.py"; then
-    echo "MISSING: fsync-flushed signed batch checkpoints" >&2
+  if ! grep -q 'state.json' "${ROOT}/tabulator/session.py" || ! grep -q 'write_fsync' "${ROOT}/tabulator/session.py"; then
+    echo "MISSING: fsync-flushed per-ballot signed state.json snapshots" >&2
+    failed=1
+  fi
+  if grep -nE 'state_a\.json|state_b\.json' "${ROOT}/tabulator/session.py"; then
+    echo "FORBIDDEN: A/B alternating state files; use a single atomic state.json" >&2
+    failed=1
+  fi
+  if ! grep -q 'republic-ballot-os-running-state' "${ROOT}/crypto/verify_bundle.py"; then
+    echo "MISSING: running-state format identifier for per-ballot snapshots" >&2
     failed=1
   fi
   if ! grep -q 'ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT' "${ROOT}/tabulator/printer.py"; then

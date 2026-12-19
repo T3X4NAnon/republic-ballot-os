@@ -222,6 +222,15 @@ button.secondary {
   font-size: 1rem;
 }
 
+.accept-status {
+  color: var(--ok);
+  border: 2px solid var(--ok);
+  padding: 12px 14px;
+  background: var(--ok-bg);
+  font-weight: 700;
+  font-size: 1rem;
+}
+
 .scan-grid {
   display: grid;
   grid-template-columns: minmax(280px, 420px) 1fr;

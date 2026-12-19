@@ -174,6 +174,10 @@ def test_build_iso_installs_modprobe_dir_and_localhost_hardening():
     assert (ROOT / "os-build" / "RBO_DATA.md").exists()
     rules = (ROOT / "os-build" / "overlay" / "etc" / "udev" / "rules.d" / "99-rbo-data.rules").read_text(encoding="utf-8")
     mount = (ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "mount-rbo-data.sh").read_text(encoding="utf-8")
+    rbo_data_doc = (ROOT / "os-build" / "RBO_DATA.md").read_text(encoding="utf-8")
+    assert "ext4" in rbo_data_doc
+    assert "state.json" in rbo_data_doc
+    assert "wear-leveling" in rbo_data_doc
     service = (ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / "rbo-data-mount.service").read_text(encoding="utf-8")
     assert "SYSTEMD_WANTS" in rules
     assert "RUN+=" not in rules

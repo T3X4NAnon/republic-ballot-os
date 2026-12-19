@@ -1,7 +1,9 @@
+import json
 from copy import deepcopy
 
 from crypto.cvr import prepare_exported_cvrs, verify_exported_cvrs
 from crypto.verify_bundle import verify_bundle
+from tabulator.session import PrecinctSession
 
 
 def test_exported_bundle_cvrs_are_shuffled_and_omit_scan_order(session, mock_sane_scanner):
@@ -61,3 +63,38 @@ def test_verifier_rejects_restored_scan_order_fields(session, mock_sane_scanner)
     assert report["ok"] is False
     names = {check["name"]: check["ok"] for check in report["checks"]}
     assert names["cvr_shuffled_set"] is False
+
+
+def test_state_json_and_data_dir_omit_scan_order_and_ballot_timestamps(tmp_path, mock_sane_scanner):
+    data_dir = tmp_path / "rbo-data"
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.open_precinct()
+    for _ in range(3):
+        session.scan_ballot()
+    state_text = (data_dir / "part_01" / "state.json").read_text(encoding="utf-8")
+    state = json.loads(state_text)
+    assert "audit_log" not in state["payload"]
+    for ballot_id in ("B-0001", "B-0002", "B-0003"):
+        assert ballot_id not in state_text
+    for record in state["payload"]["cvrs"]:
+        assert "recorded_at" not in record
+        assert "seq" not in record
+        assert "ballot_id" not in record.get("cvr", {})
+        assert "scan" not in record.get("cvr", {})
+        assert "timestamp" not in record.get("cvr", {})
+    disk_blob = "\n".join(
+        path.read_text(encoding="utf-8", errors="ignore")
+        for path in data_dir.rglob("*")
+        if path.is_file()
+    )
+    assert "B-0001" not in disk_blob
+    assert "ballot_scanned" not in disk_blob
+    events = [record["event"] for record in session.audit.records]
+    assert events == ["precinct_open", "zero_tape_printed"]
+    session.close_precinct()
+    bundle = json.loads((data_dir / "part_01" / "bundle.json").read_text(encoding="utf-8"))
+    close_events = [record["event"] for record in bundle["payload"]["audit_log"]]
+    assert "ballot_scanned" not in close_events
+    assert close_events[-1] == "precinct_close"
+    bundle_blob = json.dumps(bundle)
+    assert "B-0001" not in bundle_blob

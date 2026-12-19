@@ -1,8 +1,8 @@
 """Resolve the optional Election Day writable data directory.
 
-The live OS boot media stays read-only. Completed, signed batch checkpoints
-are written only when ``RBO_DATA_DIR`` is configured or a writable volume
-labeled ``RBO_DATA`` is mounted at ``/mnt/rbo-data``.
+The live OS boot media stays read-only. Per-ballot signed running snapshots
+and the closing bundle are written only when ``RBO_DATA_DIR`` is configured
+or a writable volume labeled ``RBO_DATA`` is mounted at ``/mnt/rbo-data``.
 """
 
 from __future__ import annotations
@@ -11,23 +11,11 @@ import os
 from pathlib import Path
 
 DEFAULT_MOUNT = Path("/mnt/rbo-data")
-DEFAULT_BATCH_SIZE = 25
 MOUNT_STAMP = ".rbo_data"
 
 
-def batch_size() -> int:
-    raw = os.environ.get("RBO_BATCH_SIZE", str(DEFAULT_BATCH_SIZE)).strip()
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"RBO_BATCH_SIZE must be an integer, got {raw!r}") from exc
-    if value < 1:
-        raise ValueError("RBO_BATCH_SIZE must be at least 1")
-    return value
-
-
 def resolve_data_dir(explicit: str | Path | None = None) -> Path | None:
-    """Return a writable data directory, or None when checkpoints are disabled."""
+    """Return a writable data directory, or None when durable saves are disabled."""
     if explicit is not None:
         path = Path(explicit)
         path.mkdir(parents=True, exist_ok=True)

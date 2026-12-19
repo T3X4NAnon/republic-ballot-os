@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from tabulator.scanner import ScannerError
-from tabulator.session import PrecinctSession, SessionError
+from tabulator.session import PrecinctSession, SessionError, StorageError
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = Path(__file__).resolve().parent / "static"
@@ -112,6 +112,8 @@ def api_open() -> dict[str, Any]:
         return session.open_precinct()
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
 
 
 @app.post("/api/scan")
@@ -122,6 +124,8 @@ def api_scan() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ScannerError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
     return {
         "ballot_id": ballot["ballot_id"],
         "image_url": f"/api/ballots/{ballot['ballot_id']}/overlay",
@@ -130,6 +134,8 @@ def api_scan() -> dict[str, Any]:
         "cvr_hash": ballot["cvr"]["hash"],
         "interpretation": ballot["interpretation"],
         "audit_line": ballot["audit_line"],
+        "durable": ballot["durable"],
+        "accept_message": ballot["accept_message"],
         "session": session.snapshot(),
     }
 
@@ -154,6 +160,8 @@ def api_close() -> dict[str, Any]:
         return session.close_precinct()
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
 
 
 @app.get("/api/export")

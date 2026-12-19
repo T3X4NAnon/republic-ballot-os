@@ -13,7 +13,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Ballot secrecy: the unlinkability of a published CVR from voter arrival order
 - The SHA3-256 hash-chained audit log of system and session events
 - The ML-DSA-65 precinct signing key and exported tally bundle
-- Signed `RBO_DATA` batch checkpoints used after a power loss
+- Signed `RBO_DATA` per-ballot `state.json` snapshots used after a power loss
 - The boot image and application code that produce those records
 
 ### Adversaries
@@ -28,7 +28,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 
 ### In scope
 
-- Silent alteration of a CVR, tally, audit-log record, or batch checkpoint
+- Silent alteration of a CVR, tally, audit-log record, or running `state.json` snapshot
 - Forgery of a precinct bundle signature
 - Accidental counting of overvotes or marginal marks
 - Injection of synthetic or simulated ballots into the precinct tally
@@ -89,7 +89,7 @@ Debian LTS patch.
 - Compromised silicon, firmware implants, or a malicious display
 - Formal NIST FIPS 140-3 or EAC laboratory certification under any particular
   election statute
-- Recovery of ballots scanned after the last completed `RBO_DATA` checkpoint
+- Recovery of a ballot that was physically halfway through the scanner at the exact instant of power loss
 - Stopping a malicious process that already runs as the kiosk user on the
   precinct machine
 
@@ -100,11 +100,11 @@ Debian LTS patch.
 | Remote intrusion | No NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, or wireless firmware; kernel NIC and Wi-Fi modules blacklisted; `avahi-daemon`, `cups-browsed`, and `saned` masked; CUPS and `ipp-usb` bound to localhost |
 | Persistent malware | Read-only SquashFS root; writes land in a RAM overlay and disappear at power-off |
 | Record tampering | Append-only SHA3-256 hash chain for system/session audit events; ML-DSA-65 signatures on shuffled CVR sets |
-| Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` per batch and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
+| Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` on every durable snapshot and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
 | Key substitution | Full ML-DSA-65 public-key SHA3-256 fingerprint printed on the opening zero tape, repeated on the closing tape, and shown in the kiosk status strip for witness comparison |
-| Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled batch checkpoints; reboot starts a new witnessed keypair as the next part |
+| Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled `state.json` after every accepted ballot; reboot starts a new witnessed keypair as the next part |
 | Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; `Origin` and `Sec-Fetch-Site` checks; per-boot bearer token injected into the kiosk page. This is browser/CSRF hardening on a single-user localhost kiosk, not local-process authentication |
-| Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and batch checkpoints |
+| Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and per-ballot running snapshots |
 | Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan human adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
@@ -120,12 +120,28 @@ a deploying jurisdiction's certification step.
 1. Boot from the physically locked, write-protected OS stick.
 2. Keep the machine on a UPS.
 3. Insert a dedicated writable stick, or unlock a second partition, labeled
-   `RBO_DATA`. The live image mounts only that label. Random USB storage stays
-   unmounted. The OS boot partition stays read-only.
+   `RBO_DATA` and formatted as ext4. The live image mounts only that label
+   with `nosuid,nodev,noexec`. Random USB storage stays unmounted. The OS
+   boot partition stays read-only.
 4. Witness the opening zero tape, including the full public-key fingerprint.
-5. If power fails, keep completed `RBO_DATA` batches as Part 1. After reboot,
-   print and witness a new zero tape and continue as Part 2.
+5. If power fails, leave prior `RBO_DATA` `part_XX/` directories untouched.
+   After reboot, read the status-strip count `Prior parts recovered: N ballots`,
+   reconcile a single ambiguous in-flight ballot against the poll book and
+   ballot box, print and witness a new zero tape, and continue as the next
+   part. Paper remains the source of truth.
 6. Verify every part offline and confirm the combined totals against paper.
+
+### Residual NAND wear-leveling risk
+
+Atomic `os.replace()` plus a fresh CSPRNG shuffle on every ballot protects
+the filesystem-level record. Unencrypted USB flash still has a residual
+risk: the NAND flash translation layer may retain historical raw blocks, so
+an attacker who later carves the stick could diff snapshot `N` against
+snapshot `N-1` and infer voter order. Treat `RBO_DATA` with the same
+physical chain of custody as the paper ballot box. After close, export the
+signed records to read-only archive media and securely retire or destroy
+`RBO_DATA`. Offline county public-key snapshot encryption is the planned
+future cryptographic upgrade for this residual risk.
 
 ## Air-gap verification checklist
 

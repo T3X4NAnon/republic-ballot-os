@@ -33,6 +33,8 @@ def test_index_and_static_assets_are_offline():
     assert 'data-text-size="normal"' in home.text
     assert 'id="election-meta"' in home.text
     assert 'id="fingerprint-pill"' in home.text
+    assert 'id="recovery-pill"' in home.text
+    assert 'id="accept-status"' in home.text
     assert KIOSK_TOKEN in home.text
     assert "{{RBO_KIOSK_TOKEN}}" not in home.text
     assert "<input" not in home.text
@@ -62,6 +64,8 @@ def test_index_and_static_assets_are_offline():
     assert "demo" not in js.text.lower()
     assert "Authorization" in js.text
     assert "fingerprint-pill" in js.text
+    assert "Prior parts recovered:" in js.text
+    assert "ACCEPTED" in js.text
     assert "innerHTML" not in js.text
     assert "textContent" in js.text
     assert "createElement" in js.text
@@ -97,6 +101,7 @@ def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
     assert scan.status_code == 200
     scan_body = scan.json()
     assert scan_body["ballot_id"] == "B-0001"
+    assert scan_body["accept_message"] == "ACCEPTED"
     assert len(scan_body["cvr_hash"]) == 64
     assert "cvr_prev_hash" not in scan_body
     overlay = client.get(scan_body["image_url"])
