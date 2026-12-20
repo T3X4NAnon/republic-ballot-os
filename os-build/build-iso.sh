@@ -271,11 +271,18 @@ cp "${KERNEL}" "${WORK_DIR}/iso/live/vmlinuz"
 cp "${INITRD}" "${WORK_DIR}/iso/live/initrd.img"
 
 echo "==> generating reproducible JSON SBOM"
+LIBOQS_SO_PATH="${CHROOT}/usr/local/lib/liboqs.so"
+if [[ ! -e "${LIBOQS_SO_PATH}" ]]; then
+  echo "live image is missing the staged liboqs.so runtime" >&2
+  exit 1
+fi
+LIBOQS_SO_SHA256="$(sha256sum "${LIBOQS_SO_PATH}" | awk '{print $1}')"
 python3 "${BUILD_DIR}/generate-sbom.py" \
   --chroot "${CHROOT}" \
   --version "0.1.3" \
   --arch "${ARCH}" \
   --liboqs-pin "${BUILD_DIR}/liboqs.pin" \
+  --liboqs-so-sha256 "${LIBOQS_SO_SHA256}" \
   --snapshot-stamp "${SNAPSHOT_STAMP}" \
   --security-snapshot-stamp "${SECURITY_SNAPSHOT_STAMP}" \
   --output "${OUT_DIR}/${IMAGE_NAME}.sbom.json"
@@ -322,12 +329,9 @@ payload = {
     'sha256': d256,
     'sha3_256': d3,
 }
-manifest_out.write_text(json.dumps(payload, indent=2, sort_keys=True) + '
-', encoding='utf-8')
-(out_dir / 'SQUASHFS-SHA256SUMS').write_text(f'{d256}  filesystem.squashfs
-', encoding='ascii')
-(out_dir / 'SQUASHFS-SHA3-256SUMS').write_text(f'{d3}  filesystem.squashfs
-', encoding='ascii')
+manifest_out.write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+(out_dir / 'SQUASHFS-SHA256SUMS').write_text(f'{d256}  filesystem.squashfs\n', encoding='ascii')
+(out_dir / 'SQUASHFS-SHA3-256SUMS').write_text(f'{d3}  filesystem.squashfs\n', encoding='ascii')
 print(f'SquashFS bytes={size} sha256={d256} sha3_256={d3}')
 PY
 INITRD_OVERLAY="${WORK_DIR}/initrd-rbo-overlay"
