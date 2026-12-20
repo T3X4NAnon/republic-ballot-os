@@ -22,7 +22,7 @@ SECRET_KEY_BYTES = liboqs.SECRET_KEY_BYTES
 SIGNATURE_BYTES = liboqs.SIGNATURE_BYTES
 
 # Domain-separation context bound into every Republic Ballot OS signature.
-SIGNING_CONTEXT = b"republic-ballot-os-v0.1.2"
+SIGNING_CONTEXT = b"republic-ballot-os-v0.1.3"
 
 
 def generate_keypair() -> tuple[bytes, bytes]:

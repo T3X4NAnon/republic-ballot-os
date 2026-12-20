@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tabulator.os_verify import read_os_verification_status
 from tabulator.scanner import ScannerError
 from tabulator.session import PrecinctSession, SessionError, StorageError
 
@@ -24,7 +25,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
-KIOSK_VERSION = "0.1.2"
+KIOSK_VERSION = "0.1.3"
 
 app = FastAPI(
     title="Republic Ballot OS Kiosk",
@@ -101,6 +102,7 @@ def api_status() -> dict[str, Any]:
         "product": "Republic Ballot OS",
         "version": KIOSK_VERSION,
         "integrity": integrity_report(),
+        "os_verification": read_os_verification_status(session.os_verification_path),
         "airgap": airgap_report(),
         "session": session.snapshot(),
     }

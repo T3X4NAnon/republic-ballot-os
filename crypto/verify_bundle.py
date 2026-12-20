@@ -20,7 +20,7 @@ from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 STATE_FORMAT = "republic-ballot-os-running-state"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
-BUNDLE_VERSION = "0.1.2"
+BUNDLE_VERSION = "0.1.3"
 
 
 class RecordLoadError(ValueError):

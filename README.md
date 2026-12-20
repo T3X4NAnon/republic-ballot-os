@@ -50,8 +50,8 @@ flowchart LR
 | Display | USB or HDMI touchscreen kiosk panel, or a conventional monitor with a mouse |
 | Printer | USB CUPS printer from a county or state office fleet: IPP Everywhere, HP, Brother, Ricoh, Kyocera, Konica Minolta, Xerox, Lexmark, Canon, Epson, Samsung, OKI, and similar open-source Bookworm `main` drivers |
 | Power | UPS sized for the PC, scanner, display, and printer |
-| OS media | Write-protected USB stick for the live ISO |
-| Election Day data | Optional second USB stick, or second partition, labeled `RBO_DATA`, formatted **ext4** |
+| OS media | Single 32 GB USB stick for the live ISO (standard) |
+| Election Day data | Auto-created `ext4` `RBO_DATA` partition on that same 32 GB USB stick; no second stick is used or accepted |
 | Export media | Separate witnessed media for the signed bundle |
 | Network | None. Unplug Ethernet. Disable Wi-Fi, Bluetooth, and remote-management firmware |
 
@@ -170,14 +170,14 @@ three copies so the RAM keypair is bound out-of-band to the physical machine.
 
 ## Power-loss recovery
 
-Use a UPS plus two sticks, or one dual-partition stick:
+Use a UPS plus the single 32 GB Republic Ballot OS USB stick, which carries both the read-only OS and the auto-provisioned `RBO_DATA` partition:
 
 | Volume | Role |
 | --- | --- |
-| Write-protected OS stick / boot partition | Read-only live image |
-| Writable `RBO_DATA` stick or data partition | Per-ballot signed `state.json` snapshots |
+| Boot partition of the single 32 GB USB stick | Read-only live image |
+| `RBO_DATA` partition on the same USB stick | Per-ballot signed `state.json` snapshots |
 
-Set `RBO_DATA_DIR`, or insert media labeled `RBO_DATA`. Format that volume as
+`RBO_DATA` is mounted only from a partition of the USB drive that booted Republic Ballot OS. A second or separate USB stick labeled `RBO_DATA` is ignored and never mounted, so there is no second USB stick injection surface. For development, set `RBO_DATA_DIR`. The `RBO_DATA` partition is formatted as
 **ext4** (journaling). Keep the live-image mount options `nosuid,nodev,noexec`.
 FAT32 is a weaker choice for crash consistency. The live image mounts
 **only** that label at `/mnt/rbo-data` with `nosuid,nodev,noexec` and leaves
@@ -252,7 +252,7 @@ sudo SOURCE_DATE_EPOCH=1767225600 \
   SECURITY_MIRROR=https://snapshot.debian.org/archive/debian-security/20261219T173317Z/ \
   os-build/build-iso.sh
 os-build/verify-image.sh --policy
-os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.2-amd64.iso
+os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.3-amd64.iso
 ```
 
 The live image copies only the production runtime. `tests/`, printable
@@ -281,7 +281,7 @@ os-build/verify-image.sh --policy
 3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
    payload (election metadata, contests, audit log, shuffled CVRs, and tally),
    hashes it with SHA3-256, and signs those bytes with ML-DSA-65 using
-   context `republic-ballot-os-v0.1.2`.
+   context `republic-ballot-os-v0.1.3`.
 4. An auditor on a separate offline machine runs:
 
 ```bash

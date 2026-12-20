@@ -81,3 +81,7 @@ coreutils
 squashfs-tools
 openssl
 ca-certificates
+
+# Election Day RBO_DATA auto-provisioning
+fdisk
+e2fsprogs
