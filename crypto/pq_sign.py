@@ -33,14 +33,12 @@ def generate_keypair() -> tuple[bytes, bytes]:
     return public_key, secret_key
 
 
-def sign_bytes(secret_key: bytes, message: bytes, *, deterministic: bool = False) -> bytes:
+def sign_bytes(secret_key: bytes, message: bytes) -> bytes:
     """Sign ``message`` with ML-DSA-65.
 
-    ``deterministic`` is accepted for call-site compatibility. liboqs implements
-    FIPS 204 hedged signing, so two signatures of the same payload may differ
-    and both still verify.
+    liboqs implements FIPS 204 hedged signing, so two signatures of the same
+    payload may differ and both still verify.
     """
-    del deterministic
     _expect_len(secret_key, SECRET_KEY_BYTES, "secret key")
     signature = liboqs.sign(secret_key, message, SIGNING_CONTEXT)
     _expect_len(signature, SIGNATURE_BYTES, "signature")

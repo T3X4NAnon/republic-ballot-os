@@ -462,6 +462,74 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking v0.1.3 security-audit hardening"
+  mount_helper="${BUILD_DIR}/overlay/usr/local/sbin/mount-rbo-data.sh"
+  if ! grep -q 'RBO_AUTO_PROVISION' "${mount_helper}" || ! grep -q -- '--no-provision' "${mount_helper}"; then
+    echo "MISSING: mount-rbo-data.sh must honor RBO_AUTO_PROVISION and pass --no-provision" >&2
+    failed=1
+  fi
+  if ! grep -q -- '--no-provision' "${ROOT}/tabulator/rbo_provision.py"; then
+    echo "MISSING: rbo_provision.py must implement --no-provision" >&2
+    failed=1
+  fi
+  if ! grep -q 'blkid is required to verify the RBO_DATA label and filesystem type' "${mount_helper}"; then
+    echo "MISSING: mount-rbo-data.sh must fail closed when blkid is missing" >&2
+    failed=1
+  fi
+  if grep -q '\[ -L "${REAL}" \]' "${mount_helper}"; then
+    echo "FORBIDDEN: dead symlink check on resolved RBO_DATA path must be removed" >&2
+    failed=1
+  fi
+  if ! grep -q 'blkid -o value -s TYPE' "${mount_helper}" || ! grep -q 'mount -t ext4' "${mount_helper}"; then
+    echo "MISSING: mount-rbo-data.sh must verify FSTYPE=ext4 and mount with -t ext4" >&2
+    failed=1
+  fi
+  if ! grep -q 'verify_pinned_boot_disk' "${ROOT}/tabulator/rbo_provision.py" \
+    || ! grep -q 'SERIAL,WWN' "${ROOT}/tabulator/rbo_provision.py"; then
+    echo "MISSING: rbo_provision.py must pin and re-verify boot-disk hardware identity" >&2
+    failed=1
+  fi
+  if ! grep -q 'RBO_ALLOW_DEV_OVERRIDES' "${ROOT}/tabulator/os_verify.py" \
+    || ! grep -q 'missing-status' "${ROOT}/tabulator/os_verify.py" \
+    || ! grep -q 'NamedTemporaryFile' "${ROOT}/tabulator/os_verify.py"; then
+    echo "MISSING: os_verify.py must gate status overrides, fail closed on live boots, and write status atomically" >&2
+    failed=1
+  fi
+  if ! grep -q -- '--liboqs-so-sha256' "${BUILD_DIR}/generate-sbom.py" \
+    || ! grep -q -- '--liboqs-so-sha256' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: SBOM generation must record the staged liboqs.so SHA-256" >&2
+    failed=1
+  fi
+  if ! grep -q 'WARNING: OS VERIFICATION FAILED' "${ROOT}/tabulator/printer.py"; then
+    echo "MISSING: Opening Zero Tape must print an explicit OS verification failure warning" >&2
+    failed=1
+  fi
+  if grep -n 'deterministic=True' "${ROOT}/tabulator/session.py" "${ROOT}/crypto/pq_sign.py"; then
+    echo "FORBIDDEN: dead deterministic=True signing argument must be removed" >&2
+    failed=1
+  fi
+  if ! python3 - "${BUILD_DIR}/build-iso.sh" <<'PY'
+import ast, pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+start = text.find("python3 - \"${WORK_DIR}/iso/live/filesystem.squashfs\"")
+if start < 0:
+    raise SystemExit("missing SquashFS hash-manifest Python heredoc")
+marker = "<<'PY'\n"
+idx = text.find(marker, start)
+if idx < 0:
+    raise SystemExit("missing SquashFS hash-manifest heredoc marker")
+body = text[idx + len(marker):]
+end = body.find("\nPY\n")
+if end < 0:
+    raise SystemExit("unterminated SquashFS hash-manifest heredoc")
+ast.parse(body[:end])
+print("squashfs hash-manifest heredoc parses")
+PY
+  then
+    echo "MISSING: build-iso.sh SquashFS hash-manifest Python heredoc must parse" >&2
+    failed=1
+  fi
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1

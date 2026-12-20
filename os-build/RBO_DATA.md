@@ -14,7 +14,10 @@ injection surface. Operators never have to format `ext4` by hand.
    that booted Republic Ballot OS. If that drive has no `RBO_DATA`
    partition, it uses the trailing unallocated space on that same drive,
    appends an `ext4` partition labeled `RBO_DATA`, and mounts it at
-   `/mnt/rbo-data` with `rw,nosuid,nodev,noexec`.
+   `/mnt/rbo-data` with `rw,nosuid,nodev,noexec`. Set
+   `RBO_AUTO_PROVISION=0` to mount only an already-present `RBO_DATA`
+   partition on the boot USB stick; disks are never partitioned or formatted
+   in that mode.
 4. Internal drives (NVMe, SATA, SAS, ATA, virtio) are never touched, and
    existing OS/EFI partitions are never modified. Later boots find the
    existing `RBO_DATA` partition on the boot drive and mount it again.

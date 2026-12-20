@@ -58,6 +58,15 @@ def parse_liboqs_pin(pin_path: Path | None) -> dict[str, str]:
     }
 
 
+def normalize_sha256_hex(value: str | None) -> str:
+    digest = str(value or "").strip().lower()
+    if not digest:
+        return ""
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise ValueError("liboqs.so SHA-256 must be a 64-character hex digest")
+    return digest
+
+
 def collect_from_chroot(chroot: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     d = chr(36)
     dpkg_fmt = f"{d}{{Package}}\t{d}{{Version}}\t{d}{{Architecture}}\t{d}{{Status}}\n"
@@ -133,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True, help="Release version, e.g. 0.1.3")
     parser.add_argument("--arch", default="amd64", help="Target architecture")
     parser.add_argument("--liboqs-pin", type=Path, default=None, help="Path to os-build/liboqs.pin")
+    parser.add_argument(
+        "--liboqs-so-sha256",
+        default="",
+        help="SHA-256 of the staged liboqs.so runtime copied into the live image",
+    )
     parser.add_argument("--snapshot-stamp", default="", help="Debian snapshot timestamp")
     parser.add_argument("--security-snapshot-stamp", default="", help="Debian security snapshot timestamp")
     parser.add_argument("--output", type=Path, required=True, help="Output JSON path")
@@ -141,12 +155,16 @@ def main(argv: list[str] | None = None) -> int:
     debian_packages, python_packages = collect_from_chroot(args.chroot)
     sde_raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     sde = int(sde_raw) if sde_raw.isdigit() else None
+    liboqs = parse_liboqs_pin(args.liboqs_pin)
+    so_sha256 = normalize_sha256_hex(args.liboqs_so_sha256)
+    if so_sha256:
+        liboqs["so_sha256"] = so_sha256
     sbom = build_sbom(
         version=args.version,
         arch=args.arch,
         debian_packages=debian_packages,
         python_packages=python_packages,
-        liboqs=parse_liboqs_pin(args.liboqs_pin),
+        liboqs=liboqs,
         snapshot_stamp=args.snapshot_stamp,
         security_snapshot_stamp=args.security_snapshot_stamp,
         source_date_epoch=sde,
