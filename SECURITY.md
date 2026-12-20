@@ -82,7 +82,7 @@ overlay keeps `cupsd` on localhost and `/run/cups/cups.sock`, and limits
 controls reduce exposure; they are not a substitute for an upstream or
 Debian LTS patch.
 
-### Out of scope for v0.1.2
+### Out of scope for v0.1.3
 
 - Ballot stuffing or chain-of-custody failures before a ballot is scanned
 - Physical coercion of election officials
@@ -119,10 +119,13 @@ a deploying jurisdiction's certification step.
 
 1. Boot from the physically locked, write-protected OS stick.
 2. Keep the machine on a UPS.
-3. Insert a dedicated writable stick, or unlock a second partition, labeled
-   `RBO_DATA` and formatted as ext4. The live image mounts only that label
-   with `nosuid,nodev,noexec`. Random USB storage stays unmounted. The OS
-   boot partition stays read-only.
+3. Use one single 32 GB USB stick only. On first boot, Republic Ballot OS
+   creates the `ext4` `RBO_DATA` partition on that same boot USB drive and
+   mounts it with `nosuid,nodev,noexec`. `RBO_DATA` is accepted only from a
+   partition of the exact USB drive that booted the system; an `RBO_DATA`
+   volume on any other USB stick or disk is logged and never mounted, so
+   there is no second USB stick injection surface. Other USB storage stays
+   unmounted. The OS boot partition stays read-only.
 4. Witness the opening zero tape, including the full public-key fingerprint.
 5. If power fails, leave prior `RBO_DATA` `part_XX/` directories untouched.
    After reboot, read the status-strip count `Prior parts recovered: N ballots`,
@@ -160,8 +163,9 @@ the results on the opening zero tape envelope.
 - [ ] Boot order is locked to the verified Republic Ballot OS media
 - [ ] USB boot from unverified media is disabled after the live image is inserted
 - [ ] Chassis is sealed or witnessed; unused ports are blocked
-- [ ] OS media is write-protected; `RBO_DATA` media is labeled and physically
-      distinct or on a dedicated partition
+- [ ] Only the single Republic Ballot OS 32 GB USB stick is used; no second
+      USB storage stick is attached
+- [ ] `RBO_DATA` is the auto-created partition on that same boot USB stick
 
 ### Image and boot
 
@@ -208,20 +212,59 @@ the results on the opening zero tape envelope.
       reports per-part PASS and combined verified totals
 - [ ] Paper ballots, tapes, and the bundle are sealed together
 
+## Boot-time OS hash self-verification and honest limits
+
+Starting in v0.1.3, `rbo-os-verify.service` computes the live SHA-256 and
+SHA3-256 hashes of `filesystem.squashfs` before `republic-ballot-kiosk.service`
+starts, compares them against the manifest embedded at build time in the
+initramfs and live medium, and halts kiosk startup on any mismatch. The
+live-computed hashes are displayed in the kiosk status strip and printed on
+the witnessed Opening Zero Tape.
+
+**Honest auditor boundary:** Self-verification catches bad USB flashes, bit
+rot, and casual tampering of the SquashFS image. It cannot by itself defeat an
+adversary who replaces *both* the SquashFS image and the verifier/initramfs to
+print a forged pass message. Closing that loop requires two external steps:
+(1) witnesses comparing the OS hashes printed on the Zero Tape against the
+published release manifest, and (2) independently hashing the USB media on a
+separate offline computer before polls open and after polls close.
+
+## Software Bill of Materials (SBOM)
+
+Every v0.1.3 ISO build generates a deterministic JSON SBOM
+(`republic-ballot-os-0.1.3-amd64.sbom.json`) listing every installed Debian
+package (`dpkg-query`), every Python package in the kiosk virtualenv, the
+pinned `liboqs` version and SHA-256, and the exact Debian snapshot timestamps.
+
 ## Vulnerability reporting
 
 Report suspected vulnerabilities privately. Do not open a public issue for an
 unfixed flaw that could affect an election.
 
-1. Use GitHub private vulnerability reporting on
-   `T3X4NAnon/republic-ballot-os` when it is enabled.
-2. If private reporting is unavailable, contact the repository owner through
-   the GitHub account `T3X4NAnon` and request a confidential channel.
+1. **Email:** Send a report to `info@republicballot.org`.
+2. **GitHub Security Advisories:** Submit a private advisory at
+   `https://github.com/T3X4NAnon/republic-ballot-os/security/advisories/new`.
 
-Include the affected version, a description of the impact, and a minimal
-reproduction that does not contain live voter data. You should receive an
-acknowledgement within seven days. Please allow a reasonable remediation
-window before public disclosure.
+### Scope and response process
+
+- **In scope:** Air-gap bypasses, cryptographic or ML-DSA-65 signing flaws,
+  OMR tabulation errors, `RBO_DATA` auto-provisioning or mount-safety bugs,
+  boot-time hash verification bypasses, localhost kiosk API hardening, and
+  reproducible ISO build integrity.
+- **What to include:** Affected version, impact summary, and a minimal
+  reproduction that contains no real voter data.
+- **Timeline:** Reports are acknowledged within 7 days, triaged with a clear
+  remediation target, and published transparently in the project changelog
+  and security audit log once a fix is verified.
+
+### Cryptographic verification steps
+
+```bash
+sha256sum -c SHA256SUMS
+python3 -c "import hashlib, pathlib; print(hashlib.sha3_256(pathlib.Path('republic-ballot-os-0.1.3-amd64.iso').read_bytes()).hexdigest())"
+os-build/verify-image.sh --policy
+os-build/verify-image.sh --image os-build/out/republic-ballot-os-0.1.3-amd64.iso
+```
 
 This project is a public-domain reference implementation. It is provided
 without warranty. Jurisdictions remain responsible for certification, chain of

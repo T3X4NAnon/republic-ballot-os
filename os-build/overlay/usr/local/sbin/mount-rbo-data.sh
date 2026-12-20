@@ -2,11 +2,21 @@
 # Mount only the Election Day data volume labeled RBO_DATA.
 # The live OS boot partition stays read-only. Unlabeled or unrelated USB
 # storage is left unmounted.
+#
+# Republic Ballot OS uses ONE single 32 GB USB stick only. RBO_DATA is
+# provisioned and mounted exclusively on a partition of the exact physical USB
+# drive that booted Republic Ballot OS. If that drive has no RBO_DATA
+# partition, one is created in its trailing unallocated space (never touching
+# internal drives or unrelated USB sticks). An RBO_DATA volume on any other
+# USB stick or block device is refused, logged, and never mounted, so there is
+# no second USB stick injection surface. There is deliberately no label-based
+# fallback lookup: only the device chosen by tabulator.rbo_provision is used.
 set -eu
 
 MOUNTPOINT="${RBO_DATA_MOUNT:-/mnt/rbo-data}"
 LABEL="RBO_DATA"
 MOUNT_OPTS="rw,nosuid,nodev,noexec"
+AUTO_PROVISION="${RBO_AUTO_PROVISION:-1}"
 
 refuse() {
   echo "mount-rbo-data.sh: $*" >&2
@@ -42,21 +52,18 @@ fi
 
 resolve_label_device() {
   candidate=""
-  if command -v blkid >/dev/null 2>&1; then
-    candidate="$(blkid -L "${LABEL}" -o device 2>/dev/null || true)"
-    if [ -z "${candidate}" ]; then
-      candidate="$(blkid -L "${LABEL}" 2>/dev/null || true)"
-    fi
+  if [ -x /opt/republic-ballot-os/.venv/bin/python ]; then
+    # rbo_provision logs any refused RBO_DATA device on stderr (system journal).
+    candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device || true)"
+  else
+    echo "mount-rbo-data.sh: refusing to mount: rbo_provision is unavailable" >&2
   fi
-  if [ -z "${candidate}" ] && [ -e "/dev/disk/by-label/${LABEL}" ]; then
-    candidate="/dev/disk/by-label/${LABEL}"
-  fi
-  printf '%s\n' "${candidate}"
+  printf "%s\n" "${candidate}"
 }
 
 DEV="$(resolve_label_device)"
 if [ -z "${DEV}" ]; then
-  # Optional volume: a missing RBO_DATA stick is not a boot failure.
+  # A missing RBO_DATA partition is not a boot failure; the kiosk shows storage status.
   exit 0
 fi
 
@@ -90,9 +97,9 @@ mount -o "${MOUNT_OPTS}" "${REAL}" "${MOUNTPOINT}"
 
 if command -v findmnt >/dev/null 2>&1; then
   mounted_opts="$(findmnt -n -o OPTIONS --target "${MOUNTPOINT}" 2>/dev/null || true)"
-  echo "${mounted_opts}" | grep -Eq '(^|,)nosuid(,|$)' || refuse "mounted volume is missing nosuid"
-  echo "${mounted_opts}" | grep -Eq '(^|,)nodev(,|$)' || refuse "mounted volume is missing nodev"
-  echo "${mounted_opts}" | grep -Eq '(^|,)noexec(,|$)' || refuse "mounted volume is missing noexec"
+  echo "${mounted_opts}" | grep -Eq "(^|,)nosuid(,|$)" || refuse "mounted volume is missing nosuid"
+  echo "${mounted_opts}" | grep -Eq "(^|,)nodev(,|$)" || refuse "mounted volume is missing nodev"
+  echo "${mounted_opts}" | grep -Eq "(^|,)noexec(,|$)" || refuse "mounted volume is missing noexec"
 fi
 
 chmod 755 "${MOUNTPOINT}"

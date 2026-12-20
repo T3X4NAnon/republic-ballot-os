@@ -1,6 +1,7 @@
 [Unit]
 Description=Republic Ballot OS localhost kiosk tabulator
-After=local-fs.target rbo-data-mount.service
+After=local-fs.target rbo-os-verify.service rbo-data-mount.service
+Requires=rbo-os-verify.service
 Wants=local-fs.target rbo-data-mount.service
 
 [Service]

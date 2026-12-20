@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify Republic Ballot OS SquashFS SHA-256 and SHA3-256 hashes at boot
+After=local-fs.target
+Before=republic-ballot-kiosk.service
+DefaultDependencies=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/verify-os-hash.sh
+
+[Install]
+WantedBy=multi-user.target

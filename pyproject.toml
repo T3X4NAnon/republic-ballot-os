@@ -1,6 +1,6 @@
 [project]
 name = "republic-ballot-os"
-version = "0.1.2"
+version = "0.1.3"
 description = "Air-gapped, read-only reference OS and tabulator for auditable paper-ballot optical scanning."
 readme = "README.md"
 requires-python = ">=3.11"

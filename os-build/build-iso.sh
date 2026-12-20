@@ -19,7 +19,7 @@ SECURITY_SNAPSHOT_STAMP="${SECURITY_SNAPSHOT_STAMP:-20261219T173317Z}"
 MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/${SNAPSHOT_STAMP}/}"
 SECURITY_MIRROR="${SECURITY_MIRROR:-https://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT_STAMP}/}"
 CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
-IMAGE_NAME="republic-ballot-os-0.1.2-${ARCH}"
+IMAGE_NAME="republic-ballot-os-0.1.3-${ARCH}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -172,9 +172,11 @@ chroot "${CHROOT}" systemctl mask avahi-daemon.service avahi-daemon.socket \
 chroot "${CHROOT}" systemctl disable avahi-daemon.service avahi-daemon.socket \
   cups-browsed.service saned.service saned.socket >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable cups.service cups.socket >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable rbo-os-verify.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-data-mount.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-usb-peripherals.path >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable republic-ballot-kiosk.service >/dev/null 2>&1 || true
+chmod 755 "${CHROOT}/usr/local/sbin/verify-os-hash.sh" >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/rbo-usb-peripherals.sh" >/dev/null 2>&1 || true
 
@@ -268,6 +270,17 @@ INITRD="$(find "${CHROOT}/boot" -maxdepth 1 -type f -name 'initrd.img-*' | sort 
 cp "${KERNEL}" "${WORK_DIR}/iso/live/vmlinuz"
 cp "${INITRD}" "${WORK_DIR}/iso/live/initrd.img"
 
+echo "==> generating reproducible JSON SBOM"
+python3 "${BUILD_DIR}/generate-sbom.py" \
+  --chroot "${CHROOT}" \
+  --version "0.1.3" \
+  --arch "${ARCH}" \
+  --liboqs-pin "${BUILD_DIR}/liboqs.pin" \
+  --snapshot-stamp "${SNAPSHOT_STAMP}" \
+  --security-snapshot-stamp "${SECURITY_SNAPSHOT_STAMP}" \
+  --output "${OUT_DIR}/${IMAGE_NAME}.sbom.json"
+install -D -m 0644 "${OUT_DIR}/${IMAGE_NAME}.sbom.json" "${CHROOT}/opt/republic-ballot-os/sbom.json"
+
 echo "==> building deterministic SquashFS"
 cleanup
 trap - EXIT
@@ -283,10 +296,49 @@ build_squashfs() {
 }
 build_squashfs
 
+echo "==> embedding SquashFS SHA-256 and SHA3-256 verification manifest"
+python3 - "${WORK_DIR}/iso/live/filesystem.squashfs" "${WORK_DIR}/iso/live/squashfs-manifest.json" "${OUT_DIR}" <<'PY'
+import hashlib, json, pathlib, sys
+sq = pathlib.Path(sys.argv[1])
+manifest_out = pathlib.Path(sys.argv[2])
+out_dir = pathlib.Path(sys.argv[3])
+h256 = hashlib.sha256()
+h3 = hashlib.sha3_256()
+size = 0
+with sq.open('rb') as fh:
+    while True:
+        chunk = fh.read(1024 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+        h256.update(chunk)
+        h3.update(chunk)
+d256 = h256.hexdigest()
+d3 = h3.hexdigest()
+payload = {
+    'version': '0.1.3',
+    'file': 'filesystem.squashfs',
+    'bytes': size,
+    'sha256': d256,
+    'sha3_256': d3,
+}
+manifest_out.write_text(json.dumps(payload, indent=2, sort_keys=True) + '
+', encoding='utf-8')
+(out_dir / 'SQUASHFS-SHA256SUMS').write_text(f'{d256}  filesystem.squashfs
+', encoding='ascii')
+(out_dir / 'SQUASHFS-SHA3-256SUMS').write_text(f'{d3}  filesystem.squashfs
+', encoding='ascii')
+print(f'SquashFS bytes={size} sha256={d256} sha3_256={d3}')
+PY
+INITRD_OVERLAY="${WORK_DIR}/initrd-rbo-overlay"
+rm -rf "${INITRD_OVERLAY}"
+install -D -m 0644 "${WORK_DIR}/iso/live/squashfs-manifest.json" "${INITRD_OVERLAY}/etc/rbo/expected-squashfs.json"
+(cd "${INITRD_OVERLAY}" && find etc -print0 | LC_ALL=C sort -z | cpio --null -o -H newc --owner=0:0 2>/dev/null | gzip -n -9) >> "${WORK_DIR}/iso/live/initrd.img"
+
 cat > "${WORK_DIR}/iso/boot/grub/grub.cfg" <<EOF
 set timeout=0
 set default=0
-menuentry "Republic Ballot OS 0.1.2" {
+menuentry "Republic Ballot OS 0.1.3" {
   linux /live/vmlinuz boot=live toram components nomodeset ipv6.disable=1 net.ifnames=0
   initrd /live/initrd.img
 }
@@ -298,7 +350,7 @@ rm -f "${ISO_PATH}"
 # grub-mkrescue writes BIOS and UEFI El Torito images, a hybrid GRUB MBR, and
 # a GPT EFI System partition. A failure here must abort; never emit a
 # data-only ISO.
-if ! grub-mkrescue -o "${ISO_PATH}" "${WORK_DIR}/iso" -- -volid "RBO_0_1_2"; then
+if ! grub-mkrescue -o "${ISO_PATH}" "${WORK_DIR}/iso" -- -volid "RBO_0_1_3"; then
   echo "grub-mkrescue failed to produce a hybrid BIOS+UEFI ISO" >&2
   rm -f "${ISO_PATH}"
   exit 1

@@ -37,7 +37,7 @@ usage() {
   cat <<'EOF'
 Usage:
   verify-image.sh --policy
-  verify-image.sh --image os-build/out/republic-ballot-os-0.1.2-amd64.iso
+  verify-image.sh --image os-build/out/republic-ballot-os-0.1.3-amd64.iso
 EOF
 }
 
@@ -426,6 +426,39 @@ policy_check() {
   kiosk_unit="${BUILD_DIR}/overlay/etc/systemd/system/republic-ballot-kiosk.service"
   if ! grep -q '^User=root$' "${kiosk_unit}" || ! grep -q '^Group=root$' "${kiosk_unit}"; then
     echo "MISSING: kiosk service must run as root so CUPS @SYSTEM local printing works" >&2
+    failed=1
+  fi
+
+  echo "==> checking v0.1.3 single-USB auto-provisioning, boot hash verification, SBOM, and SECURITY.md"
+  for pkg in fdisk e2fsprogs; do
+    if ! grep -Eiq "^${pkg}$" "${PACKAGES}"; then
+      echo "MISSING required v0.1.3 package: ${pkg}" >&2
+      failed=1
+    fi
+  done
+  for req_file in \
+    "${ROOT}/tabulator/rbo_provision.py" \
+    "${ROOT}/tabulator/os_verify.py" \
+    "${BUILD_DIR}/generate-sbom.py" \
+    "${BUILD_DIR}/overlay/usr/local/sbin/verify-os-hash.sh" \
+    "${BUILD_DIR}/overlay/etc/systemd/system/rbo-os-verify.service" \
+    "${ROOT}/SECURITY.md"
+  do
+    if [[ ! -f "${req_file}" ]]; then
+      echo "MISSING v0.1.3 file: ${req_file}" >&2
+      failed=1
+    fi
+  done
+  if ! grep -q 'Requires=rbo-os-verify.service' "${BUILD_DIR}/overlay/etc/systemd/system/republic-ballot-kiosk.service"; then
+    echo "MISSING: republic-ballot-kiosk.service must require rbo-os-verify.service" >&2
+    failed=1
+  fi
+  if ! grep -q 'OS SQUASHFS HASH VERIFICATION' "${ROOT}/tabulator/printer.py"; then
+    echo "MISSING: Opening Zero Tape must print OS SquashFS verification hashes" >&2
+    failed=1
+  fi
+  if ! grep -q 'info@republicballot.org' "${ROOT}/SECURITY.md"; then
+    echo "MISSING: SECURITY.md must list info@republicballot.org disclosure contact" >&2
     failed=1
   fi
 

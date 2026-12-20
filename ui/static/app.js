@@ -105,6 +105,14 @@ function renderStatus(payload) {
     "Integrity SHA3-256: " + integrity.root_sha3_256.slice(0, 16) + "…",
     integrity.ok ? "ok" : "bad"
   );
+  const osVer = payload.os_verification || {};
+  if (osVer.status === "verified" && osVer.computed_sha256) {
+    setPill("os-verify-pill", "OS SquashFS: verified (" + osVer.computed_sha256.slice(0, 12) + "…)", "ok");
+  } else if (osVer.ok) {
+    setPill("os-verify-pill", "OS SquashFS: live ISO check pending", "warn");
+  } else {
+    setPill("os-verify-pill", "OS SquashFS: VERIFICATION FAILED", "bad");
+  }
   const airgap = payload.airgap;
   setPill(
     "airgap-pill",
@@ -118,6 +126,17 @@ function renderStatus(payload) {
     meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
   }
   setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
+  if (session.rbo_data_active) {
+    setPill("storage-pill", "Storage: RBO_DATA mounted (persistent)", "ok");
+  } else if (session.require_rbo_data) {
+    setPill("storage-pill", "Storage: RBO_DATA REQUIRED", "bad");
+  } else {
+    setPill("storage-pill", "Storage: RAM-only (sample mode)", "warn");
+  }
+  const openBtn = document.getElementById("open-btn");
+  if (openBtn) {
+    openBtn.disabled = Boolean((session.require_rbo_data && !session.rbo_data_active) || !osVer.ok);
+  }
   if (session.rbo_data_active) {
     const recovered = session.prior_parts_recovered == null ? 0 : session.prior_parts_recovered;
     setPill(

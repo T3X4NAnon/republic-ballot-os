@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from crypto.verify_bundle import (
 )
 from tabulator.ballot_spec import load_ballot_spec
 from tabulator.data_dir import next_part_dir, resolve_data_dir
+from tabulator.os_verify import read_os_verification_status
 from tabulator.omr import interpret_ballot, render_overlay
 from tabulator.printer import (
     ballot_audit_line,
@@ -62,11 +64,26 @@ class PrecinctSession:
         spec_path: str | Path = DEFAULT_SPEC,
         work_dir: str | Path = DEFAULT_WORK,
         data_dir: str | Path | None = None,
+        require_data: bool | None = None,
+        os_verification_path: str | Path | None = None,
     ) -> None:
         self.spec = load_ballot_spec(spec_path)
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        self._explicit_data_dir = data_dir
         self.data_root = resolve_data_dir(data_dir) if data_dir is not None else resolve_data_dir()
+        self.is_sample_election = str(self.spec.get('election_id') or '').startswith('sample-')
+        if require_data is not None:
+            self.require_data = bool(require_data)
+        else:
+            env_req = os.environ.get('RBO_REQUIRE_DATA', '').strip().lower()
+            if env_req in {'1', 'true', 'yes'}:
+                self.require_data = True
+            elif env_req in {'0', 'false', 'no'}:
+                self.require_data = False
+            else:
+                self.require_data = not self.is_sample_election
+        self.os_verification_path = Path(os_verification_path) if os_verification_path is not None else None
         self.reset()
 
     def reset(self) -> None:
@@ -87,6 +104,16 @@ class PrecinctSession:
     def open_precinct(self) -> dict[str, Any]:
         if self.state == "open":
             raise SessionError("precinct is already open")
+        os_ver = read_os_verification_status(self.os_verification_path)
+        if not os_ver.get("ok"):
+            raise SessionError("OS SquashFS hash verification failed; refusing to open precinct")
+        if self.data_root is None and self._explicit_data_dir is None:
+            self.data_root = resolve_data_dir()
+        if self.require_data and self.data_root is None:
+            raise StorageError(
+                "RBO_DATA persistent storage is required before opening polls. "
+                "Boot from a 32 GB Republic Ballot OS USB drive or attach an RBO_DATA USB drive."
+            )
         self.reset()
         self.public_key, self.secret_key = generate_keypair()
         self.opened_at = utc_now()
@@ -101,7 +128,7 @@ class PrecinctSession:
                 "opened_at": self.opened_at,
             },
         )
-        self.zero_tape = opening_zero_tape(self.spec, fingerprint, self.audit.head)
+        self.zero_tape = opening_zero_tape(self.spec, fingerprint, self.audit.head, os_verification=os_ver)
         emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
         self.audit.record(
             "zero_tape_printed",
@@ -217,6 +244,7 @@ class PrecinctSession:
             "contests": self._contest_payload(),
             "audit_log": close_audit.records,
             "cvrs": exported_cvrs,
+            "os_verification": read_os_verification_status(self.os_verification_path),
             "tally": tally,
         }
         bundle = self._sign_document(BUNDLE_FORMAT, payload)
@@ -287,6 +315,10 @@ class PrecinctSession:
             "data_dir": str(self.data_root) if self.data_root else None,
             "part_dir": str(self.part_dir) if self.part_dir else None,
             "rbo_data_active": self.data_root is not None,
+            "require_rbo_data": self.require_data,
+            "is_sample_election": self.is_sample_election,
+            "storage_mode": "persistent" if self.data_root is not None else "ram-only",
+            "os_verification": read_os_verification_status(self.os_verification_path),
             "last_ballot_durable": self.last_ballot_durable,
             "prior_parts_recovered": recovery["prior_parts_recovered"],
             "prior_parts_ok": recovery["prior_parts_ok"],

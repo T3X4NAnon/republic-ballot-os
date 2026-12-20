@@ -18,10 +18,10 @@ def format_fingerprint(fingerprint: str) -> str:
     return " ".join(compact[index : index + 8] for index in range(0, len(compact), 8))
 
 
-def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_head: str) -> str:
+def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_head: str, *, os_verification: dict[str, Any] | None = None) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.2",
+        "REPUBLIC BALLOT OS  v0.1.3",
         "PRECINCT OPENING ZERO TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -43,6 +43,7 @@ def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_h
             grouped,
             public_key_fingerprint,
             "",
+            *_os_verification_lines(os_verification),
             "Witness 1 signature: ____________________",
             "Witness 2 signature: ____________________",
             "Witness 1 fingerprint check: ____________",
@@ -74,7 +75,7 @@ def closing_tally_tape(
 ) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.2",
+        "REPUBLIC BALLOT OS  v0.1.3",
         "PRECINCT CLOSING TALLY TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -161,3 +162,28 @@ def _contest_totals(spec: dict[str, Any], *, zero: bool) -> list[str]:
             lines.append(f"  {candidate['name']:<28} {0 if zero else '':>5}")
         lines.append("")
     return lines
+
+
+def _os_verification_lines(os_verification: dict[str, Any] | None) -> list[str]:
+    if not os_verification:
+        return []
+    status = str(os_verification.get("status") or "unknown")
+    sha256_hex = os_verification.get("computed_sha256")
+    sha3_hex = os_verification.get("computed_sha3_256")
+    if status == "verified" and sha256_hex and sha3_hex:
+        return [
+            "OS SQUASHFS HASH VERIFICATION",
+            "Status: VERIFIED AT BOOT",
+            "Compare OS hashes against the published release manifest.",
+            f"OS SquashFS SHA-256:   {format_fingerprint(str(sha256_hex))}",
+            f"  {sha256_hex}",
+            f"OS SquashFS SHA3-256:  {format_fingerprint(str(sha3_hex))}",
+            f"  {sha3_hex}",
+            "",
+        ]
+    return [
+        "OS SQUASHFS HASH VERIFICATION",
+        f"Status: {status.upper()}",
+        "Live SquashFS self-check runs on the booted ISO image.",
+        "",
+    ]
