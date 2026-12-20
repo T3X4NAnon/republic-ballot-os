@@ -112,7 +112,7 @@ class PrecinctSession:
         if self.require_data and self.data_root is None:
             raise StorageError(
                 "RBO_DATA persistent storage is required before opening polls. "
-                "Boot from a 32 GB Republic Ballot OS USB drive or attach an RBO_DATA USB drive."
+                "Boot from the single 32 GB Republic Ballot OS USB drive that also holds RBO_DATA."
             )
         self.reset()
         self.public_key, self.secret_key = generate_keypair()
@@ -361,7 +361,7 @@ class PrecinctSession:
         if self.public_key is None or self.secret_key is None:
             raise SessionError("precinct keys are missing")
         payload_bytes = canonical_json(payload)
-        signature = sign_bytes(self.secret_key, payload_bytes, deterministic=True)
+        signature = sign_bytes(self.secret_key, payload_bytes)
         fingerprint = public_key_fingerprint(self.public_key)
         return {
             "format": fmt,

@@ -23,6 +23,14 @@ refuse() {
   exit 1
 }
 
+auto_provision_disabled() {
+  flag="$(printf '%s' "${AUTO_PROVISION}" | tr '[:upper:]' '[:lower:]')"
+  case "${flag}" in
+    0|false|no) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Mountpoint must be an absolute path with no parent-directory segments and
 # must not itself be a symlink. This keeps a hostile RBO_DATA_MOUNT from
 # redirecting the Election Day volume.
@@ -54,7 +62,11 @@ resolve_label_device() {
   candidate=""
   if [ -x /opt/republic-ballot-os/.venv/bin/python ]; then
     # rbo_provision logs any refused RBO_DATA device on stderr (system journal).
-    candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device || true)"
+    if auto_provision_disabled; then
+      candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device --no-provision || true)"
+    else
+      candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device || true)"
+    fi
   else
     echo "mount-rbo-data.sh: refusing to mount: rbo_provision is unavailable" >&2
   fi
@@ -71,6 +83,9 @@ fi
 if [ ! -e "${DEV}" ]; then
   refuse "RBO_DATA device path does not exist: ${DEV}"
 fi
+if [ -L "${DEV}" ]; then
+  refuse "refusing symlink RBO_DATA device path ${DEV}"
+fi
 REAL="$(readlink -f "${DEV}" 2>/dev/null || true)"
 if [ -z "${REAL}" ]; then
   refuse "could not resolve RBO_DATA device path"
@@ -79,21 +94,25 @@ case "${REAL}" in
   /dev/*) ;;
   *) refuse "resolved RBO_DATA path is outside /dev: ${REAL}" ;;
 esac
-if [ -L "${REAL}" ]; then
-  refuse "resolved RBO_DATA path is still a symlink: ${REAL}"
-fi
 if [ ! -b "${REAL}" ]; then
   refuse "resolved RBO_DATA path is not a block device: ${REAL}"
 fi
 
-if command -v blkid >/dev/null 2>&1; then
-  actual_label="$(blkid -o value -s LABEL "${REAL}" 2>/dev/null || true)"
-  if [ "${actual_label}" != "${LABEL}" ]; then
-    refuse "device ${REAL} is not labeled ${LABEL}"
-  fi
+if ! command -v blkid >/dev/null 2>&1; then
+  refuse "blkid is required to verify the RBO_DATA label and ext4 filesystem type"
 fi
 
-mount -o "${MOUNT_OPTS}" "${REAL}" "${MOUNTPOINT}"
+actual_label="$(blkid -o value -s LABEL "${REAL}" 2>/dev/null || true)"
+if [ "${actual_label}" != "${LABEL}" ]; then
+  refuse "device ${REAL} is not labeled ${LABEL}"
+fi
+
+actual_type="$(blkid -o value -s TYPE "${REAL}" 2>/dev/null || true)"
+if [ "${actual_type}" != "ext4" ]; then
+  refuse "device ${REAL} filesystem type is '${actual_type:-unknown}', expected ext4"
+fi
+
+mount -t ext4 -o "${MOUNT_OPTS}" "${REAL}" "${MOUNTPOINT}"
 
 if command -v findmnt >/dev/null 2>&1; then
   mounted_opts="$(findmnt -n -o OPTIONS --target "${MOUNTPOINT}" 2>/dev/null || true)"

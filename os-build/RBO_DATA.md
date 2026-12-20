@@ -14,7 +14,9 @@ injection surface. Operators never have to format `ext4` by hand.
    that booted Republic Ballot OS. If that drive has no `RBO_DATA`
    partition, it uses the trailing unallocated space on that same drive,
    appends an `ext4` partition labeled `RBO_DATA`, and mounts it at
-   `/mnt/rbo-data` with `rw,nosuid,nodev,noexec`.
+   `/mnt/rbo-data` with `rw,nosuid,nodev,noexec`. Set
+   `RBO_AUTO_PROVISION=0` to resolve an existing boot-USB `RBO_DATA`
+   partition only; the helper then never runs `sfdisk` or `mkfs.ext4`.
 4. Internal drives (NVMe, SATA, SAS, ATA, virtio) are never touched, and
    existing OS/EFI partitions are never modified. Later boots find the
    existing `RBO_DATA` partition on the boot drive and mount it again.
@@ -101,5 +103,6 @@ appears after boot, the udev rule asks systemd to start
 `rbo-data-mount.service`; the helper still mounts it only if it is a
 partition of the boot USB drive. Other USB storage is marked with
 `UDISKS_IGNORE=1`. The mount helper refuses symlink mountpoints and stamp
-files, and mounts with `rw,nosuid,nodev,noexec`. The OS boot partition is
-never remounted writable.
+files, requires `blkid`, accepts only an `ext4` filesystem labeled
+`RBO_DATA`, and mounts with `-t ext4` and `rw,nosuid,nodev,noexec`. The OS
+boot partition is never remounted writable.
