@@ -234,7 +234,9 @@ separate offline computer before polls open and after polls close.
 Every v0.1.3 ISO build generates a deterministic JSON SBOM
 (`republic-ballot-os-0.1.3-amd64.sbom.json`) listing every installed Debian
 package (`dpkg-query`), every Python package in the kiosk virtualenv, the
-pinned `liboqs` version and SHA-256, and the exact Debian snapshot timestamps.
+pinned `liboqs` version and tarball SHA-256, the SHA-256 of the staged
+`liboqs.so` runtime copied into the live image, and the exact Debian snapshot
+timestamps.
 
 ## Vulnerability reporting
 

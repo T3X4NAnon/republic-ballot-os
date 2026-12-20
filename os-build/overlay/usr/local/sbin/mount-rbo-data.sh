@@ -63,7 +63,6 @@ resolve_label_device() {
   if [ -x /opt/republic-ballot-os/.venv/bin/python ]; then
     # rbo_provision logs any refused RBO_DATA device on stderr (system journal).
     if auto_provision_disabled; then
-      echo "mount-rbo-data.sh: RBO_AUTO_PROVISION=${AUTO_PROVISION}; resolving existing RBO_DATA only" >&2
       candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device --no-provision || true)"
     else
       candidate="$(PYTHONPATH=/opt/republic-ballot-os /opt/republic-ballot-os/.venv/bin/python -m tabulator.rbo_provision --print-device || true)"
@@ -80,13 +79,12 @@ if [ -z "${DEV}" ]; then
   exit 0
 fi
 
-# Reject a symlink device path before resolving it, then require a real block
-# device under /dev.
+# Follow the by-label symlink once, then require a real block device under /dev.
 if [ ! -e "${DEV}" ]; then
   refuse "RBO_DATA device path does not exist: ${DEV}"
 fi
 if [ -L "${DEV}" ]; then
-  refuse "refusing symlink RBO_DATA device path: ${DEV}"
+  refuse "refusing symlink RBO_DATA device path ${DEV}"
 fi
 REAL="$(readlink -f "${DEV}" 2>/dev/null || true)"
 if [ -z "${REAL}" ]; then
@@ -101,7 +99,7 @@ if [ ! -b "${REAL}" ]; then
 fi
 
 if ! command -v blkid >/dev/null 2>&1; then
-  refuse "blkid is required to verify the RBO_DATA label and filesystem type"
+  refuse "blkid is required to verify the RBO_DATA label and ext4 filesystem type"
 fi
 
 actual_label="$(blkid -o value -s LABEL "${REAL}" 2>/dev/null || true)"
@@ -111,7 +109,7 @@ fi
 
 actual_type="$(blkid -o value -s TYPE "${REAL}" 2>/dev/null || true)"
 if [ "${actual_type}" != "ext4" ]; then
-  refuse "device ${REAL} filesystem type is not ext4"
+  refuse "device ${REAL} filesystem type is '${actual_type:-unknown}', expected ext4"
 fi
 
 mount -t ext4 -o "${MOUNT_OPTS}" "${REAL}" "${MOUNTPOINT}"

@@ -30,7 +30,7 @@ from crypto.verify_bundle import (
 )
 from tabulator.ballot_spec import load_ballot_spec
 from tabulator.data_dir import next_part_dir, resolve_data_dir
-from tabulator.os_verify import is_live_boot, read_os_verification_status
+from tabulator.os_verify import is_live_booted_iso, read_os_verification_status
 from tabulator.omr import interpret_ballot, render_overlay
 from tabulator.printer import (
     ballot_audit_line,
@@ -106,7 +106,7 @@ class PrecinctSession:
             raise SessionError("precinct is already open")
         os_ver = read_os_verification_status(
             self.os_verification_path,
-            require_verified=is_live_boot(),
+            require_verified=is_live_booted_iso(),
         )
         if not os_ver.get("ok"):
             raise SessionError("OS SquashFS hash verification failed; refusing to open precinct")
@@ -115,7 +115,7 @@ class PrecinctSession:
         if self.require_data and self.data_root is None:
             raise StorageError(
                 "RBO_DATA persistent storage is required before opening polls. "
-                "Boot from the single 32 GB Republic Ballot OS USB drive that holds both the OS and RBO_DATA."
+                "Boot from the single 32 GB Republic Ballot OS USB drive that also holds RBO_DATA."
             )
         self.reset()
         self.public_key, self.secret_key = generate_keypair()
@@ -249,7 +249,7 @@ class PrecinctSession:
             "cvrs": exported_cvrs,
             "os_verification": read_os_verification_status(
                 self.os_verification_path,
-                require_verified=is_live_boot(),
+                require_verified=is_live_booted_iso(),
             ),
             "tally": tally,
         }
@@ -326,7 +326,7 @@ class PrecinctSession:
             "storage_mode": "persistent" if self.data_root is not None else "ram-only",
             "os_verification": read_os_verification_status(
                 self.os_verification_path,
-                require_verified=is_live_boot(),
+                require_verified=is_live_booted_iso(),
             ),
             "last_ballot_durable": self.last_ballot_durable,
             "prior_parts_recovered": recovery["prior_parts_recovered"],

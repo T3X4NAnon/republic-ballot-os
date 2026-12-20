@@ -58,15 +58,6 @@ def parse_liboqs_pin(pin_path: Path | None) -> dict[str, str]:
     }
 
 
-def normalize_sha256_hex(value: str | None) -> str:
-    digest = str(value or "").strip().lower()
-    if not digest:
-        return ""
-    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
-        raise ValueError("liboqs.so SHA-256 must be a 64-character hex digest")
-    return digest
-
-
 def collect_from_chroot(chroot: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     d = chr(36)
     dpkg_fmt = f"{d}{{Package}}\t{d}{{Version}}\t{d}{{Architecture}}\t{d}{{Status}}\n"
@@ -156,8 +147,10 @@ def main(argv: list[str] | None = None) -> int:
     sde_raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
     sde = int(sde_raw) if sde_raw.isdigit() else None
     liboqs = parse_liboqs_pin(args.liboqs_pin)
-    so_sha256 = normalize_sha256_hex(args.liboqs_so_sha256)
+    so_sha256 = str(args.liboqs_so_sha256 or "").strip().lower()
     if so_sha256:
+        if len(so_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in so_sha256):
+            raise SystemExit("--liboqs-so-sha256 must be a 64-character SHA-256 hex digest")
         liboqs["so_sha256"] = so_sha256
     sbom = build_sbom(
         version=args.version,

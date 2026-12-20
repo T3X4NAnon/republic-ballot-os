@@ -271,6 +271,11 @@ cp "${KERNEL}" "${WORK_DIR}/iso/live/vmlinuz"
 cp "${INITRD}" "${WORK_DIR}/iso/live/initrd.img"
 
 echo "==> hashing staged liboqs.so inside the chroot"
+LIBOQS_SO_PATH="${CHROOT}/usr/local/lib/liboqs.so"
+if [[ ! -e "${LIBOQS_SO_PATH}" ]]; then
+  echo "live image is missing the staged liboqs.so runtime" >&2
+  exit 1
+fi
 LIBOQS_SO_SHA256="$(chroot "${CHROOT}" sha256sum /usr/local/lib/liboqs.so | awk '{print $1}')"
 if [[ ! "${LIBOQS_SO_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
   echo "failed to compute SHA-256 of staged liboqs.so" >&2

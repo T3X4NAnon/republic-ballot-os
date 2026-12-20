@@ -164,7 +164,7 @@ def _contest_totals(spec: dict[str, Any], *, zero: bool) -> list[str]:
     return lines
 
 
-_OS_VERIFY_FAILURE_STATUSES = {
+OS_VERIFICATION_FAILURE_STATUSES = {
     "mismatch",
     "manifest-mismatch",
     "invalid-manifest",
@@ -173,6 +173,9 @@ _OS_VERIFY_FAILURE_STATUSES = {
     "missing-status",
     "error",
 }
+OS_VERIFICATION_FAILURE_WARNING = (
+    "WARNING: OS VERIFICATION FAILED — DO NOT USE FOR OFFICIAL ELECTION"
+)
 
 
 def _os_verification_lines(os_verification: dict[str, Any] | None) -> list[str]:
@@ -181,7 +184,8 @@ def _os_verification_lines(os_verification: dict[str, Any] | None) -> list[str]:
     status = str(os_verification.get("status") or "unknown")
     sha256_hex = os_verification.get("computed_sha256")
     sha3_hex = os_verification.get("computed_sha3_256")
-    if status == "verified" and os_verification.get("ok") and sha256_hex and sha3_hex:
+    ok = bool(os_verification.get("ok"))
+    if status == "verified" and ok and sha256_hex and sha3_hex:
         return [
             "OS SQUASHFS HASH VERIFICATION",
             "Status: VERIFIED AT BOOT",
@@ -192,17 +196,16 @@ def _os_verification_lines(os_verification: dict[str, Any] | None) -> list[str]:
             f"  {sha3_hex}",
             "",
         ]
-    failed = (not os_verification.get("ok")) or status in _OS_VERIFY_FAILURE_STATUSES
-    if failed:
+    if status == "not-booted-live" and ok:
         return [
             "OS SQUASHFS HASH VERIFICATION",
             f"Status: {status.upper()}",
-            "WARNING: OS VERIFICATION FAILED — DO NOT USE FOR OFFICIAL ELECTION",
+            "Live SquashFS self-check runs on the booted ISO image.",
             "",
         ]
     return [
         "OS SQUASHFS HASH VERIFICATION",
         f"Status: {status.upper()}",
-        "Live SquashFS self-check runs on the booted ISO image.",
+        OS_VERIFICATION_FAILURE_WARNING,
         "",
     ]

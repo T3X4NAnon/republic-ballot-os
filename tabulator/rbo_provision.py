@@ -14,8 +14,8 @@ Policy:
    partition in its unallocated trailing space without modifying any existing
    OS or EFI partition, then format it ext4 with label RBO_DATA. Internal
    disks (SATA, NVMe, SAS, ATA, virtio) and other USB drives are never touched.
-4. When auto-provisioning is disabled, only an existing RBO_DATA partition on
-   the boot USB stick is returned. Disks are never partitioned or formatted.
+4. When auto-provisioning is disabled, resolve and validate an existing
+   RBO_DATA partition on the boot USB stick only. Never run sfdisk or mkfs.
 """
 
 from __future__ import annotations
@@ -31,7 +31,6 @@ LABEL = "RBO_DATA"
 MIN_FREE_BYTES = 256 * 1024 * 1024  # 256 MiB minimum unallocated space
 BOOT_LABEL_PREFIXES = ("RBO_", "REPUBLIC_BALLOT")
 ALLOWED_TRANSPORTS = {"usb"}
-SYSFS_BLOCK = Path("/sys/block")
 
 
 def _as_bool(value: Any) -> bool:
@@ -51,8 +50,10 @@ def _as_int(value: Any) -> int:
         return 0
 
 
-def _norm_id(value: Any) -> str:
-    return str(value or "").strip()
+def _as_str(value: Any) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
 
 
 def _iter_devices(nodes: list[dict[str, Any]], parent_disk: str | None = None):
@@ -84,47 +85,23 @@ def _has_rbo_boot_signature(disk: dict[str, Any]) -> bool:
 
 
 def _disk_nodes(lsblk_data: dict[str, Any]) -> list[dict[str, Any]]:
-    devices = lsblk_data.get("blockdevices") or []
-    return [disk for disk in devices if str(disk.get("type") or "").lower() == "disk"]
+    return [
+        disk
+        for disk in (lsblk_data.get("blockdevices") or [])
+        if str(disk.get("type") or "").lower() == "disk"
+    ]
 
 
-def _disk_by_path(lsblk_data: dict[str, Any], path: str | None) -> dict[str, Any] | None:
-    if not path:
+def find_disk_node(lsblk_data: dict[str, Any], disk_path: str | None) -> dict[str, Any] | None:
+    if not disk_path:
         return None
     for disk in _disk_nodes(lsblk_data):
-        if str(disk.get("path") or "") == path:
+        if str(disk.get("path") or "") == disk_path:
             return disk
     return None
 
 
-def _canonical_sysfs_path(disk_name: str) -> str:
-    """Return the canonical /sys/block/<name> path for a disk."""
-    name = Path(str(disk_name or "")).name
-    candidate = SYSFS_BLOCK / name
-    try:
-        if candidate.exists():
-            return str(candidate.resolve())
-    except OSError:
-        pass
-    return str(candidate)
-
-
-def disk_hardware_identity(disk: dict[str, Any]) -> dict[str, Any]:
-    """Capture immutable hardware identity fields for a boot disk."""
-    path = str(disk.get("path") or "")
-    name = str(disk.get("name") or Path(path).name)
-    return {
-        "path": path,
-        "name": name,
-        "serial": _norm_id(disk.get("serial")),
-        "wwn": _norm_id(disk.get("wwn")),
-        "sysfs": _canonical_sysfs_path(name),
-        "tran": str(disk.get("tran") or "").strip().lower(),
-        "ro": _as_bool(disk.get("ro")),
-    }
-
-
-def _boot_disk_is_eligible(disk: dict[str, Any] | None) -> bool:
+def boot_disk_is_eligible(disk: dict[str, Any] | None) -> bool:
     """Return True only for a writable USB disk that carries the RBO boot signature."""
     if not disk:
         return False
@@ -137,9 +114,7 @@ def _boot_disk_is_eligible(disk: dict[str, Any] | None) -> bool:
         return False
     if _as_bool(disk.get("ro")):
         return False
-    if not _has_rbo_boot_signature(disk):
-        return False
-    return True
+    return _has_rbo_boot_signature(disk)
 
 
 def classify_rbo_data(
@@ -187,26 +162,29 @@ def detect_boot_disk(lsblk_data: dict[str, Any], medium_source: str | None = Non
     """Resolve the physical disk path of the Republic Ballot OS live boot medium.
 
     The resolved disk must be a writable USB device (TRAN=usb, RO=0) that
-    carries a verified Republic Ballot OS boot signature. These checks apply
-    even when ``medium_source`` is supplied by the live-boot mount.
+    carries a verified Republic Ballot OS boot signature. A medium_source
+    that points at any other disk is rejected.
     """
+    devices = lsblk_data.get("blockdevices") or []
     if medium_source:
-        resolved: str | None = None
-        for node, parent_disk in _iter_devices(lsblk_data.get("blockdevices") or []):
+        resolved_disk: str | None = None
+        for node, parent_disk in _iter_devices(devices):
             if str(node.get("path") or "") != medium_source:
                 continue
             node_type = str(node.get("type") or "").lower()
-            resolved = parent_disk if node_type != "disk" else str(node.get("path") or "")
+            if node_type == "disk":
+                resolved_disk = str(node.get("path") or "") or None
+            else:
+                resolved_disk = parent_disk
             break
-        disk = _disk_by_path(lsblk_data, resolved)
-        if not _boot_disk_is_eligible(disk):
+        disk = find_disk_node(lsblk_data, resolved_disk)
+        if not boot_disk_is_eligible(disk):
             return None
-        return str(disk.get("path") or "") or None
-
+        return resolved_disk
     matches = [
         str(disk.get("path") or "")
-        for disk in _disk_nodes(lsblk_data)
-        if _boot_disk_is_eligible(disk)
+        for disk in devices
+        if boot_disk_is_eligible(disk)
     ]
     # Exactly one Republic Ballot OS USB boot drive must be identifiable.
     if len(matches) == 1:
@@ -265,6 +243,96 @@ def select_provisionable_boot_usb(
     return None
 
 
+def _read_sysfs_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _canonical_sysfs_path(disk_name: str) -> str:
+    sysfs = Path("/sys/block") / disk_name
+    try:
+        if sysfs.exists():
+            return str(sysfs.resolve())
+    except OSError:
+        pass
+    return str(sysfs)
+
+
+def capture_disk_identity(lsblk_data: dict[str, Any], disk_path: str) -> dict[str, str] | None:
+    """Capture immutable hardware identity for a boot disk before partitioning."""
+    node = find_disk_node(lsblk_data, disk_path)
+    if node is None:
+        return None
+    name = _as_str(node.get("name")) or Path(disk_path).name
+    sysfs = _canonical_sysfs_path(name)
+    wwn = _as_str(node.get("wwn"))
+    serial = _as_str(node.get("serial"))
+    if not wwn:
+        wwn = _read_sysfs_text(Path("/sys/block") / name / "wwid") or _read_sysfs_text(
+            Path("/sys/block") / name / "device" / "wwid"
+        )
+    if not serial:
+        serial = _read_sysfs_text(Path("/sys/block") / name / "device" / "serial")
+    return {
+        "path": disk_path,
+        "name": name,
+        "sysfs": sysfs,
+        "wwn": wwn,
+        "serial": serial,
+        "tran": _as_str(node.get("tran")).lower(),
+        "ro": "1" if _as_bool(node.get("ro")) else "0",
+    }
+
+
+def disk_identities_match(pinned: dict[str, str], current: dict[str, str]) -> bool:
+    """Return True when the re-read disk is the same hardware that was pinned."""
+    if pinned.get("path") != current.get("path"):
+        return False
+    if pinned.get("name") != current.get("name"):
+        return False
+    if pinned.get("sysfs") and current.get("sysfs") and pinned["sysfs"] != current["sysfs"]:
+        return False
+    if pinned.get("wwn") and pinned.get("wwn") != current.get("wwn"):
+        return False
+    if pinned.get("serial") and pinned.get("serial") != current.get("serial"):
+        return False
+    return True
+
+
+def verify_pinned_boot_disk(pinned: dict[str, str], lsblk_data: dict[str, Any]) -> dict[str, Any]:
+    """Re-verify the pinned boot disk after partition settle and before mkfs."""
+    disk_path = pinned["path"]
+    node = find_disk_node(lsblk_data, disk_path)
+    if node is None:
+        raise RuntimeError(
+            f"pinned boot disk {disk_path} disappeared after udevadm settle; refusing mkfs.ext4"
+        )
+    tran = _as_str(node.get("tran")).lower()
+    if tran != "usb":
+        raise RuntimeError(
+            f"pinned boot disk {disk_path} is no longer TRAN=usb after udevadm settle; refusing mkfs.ext4"
+        )
+    if _as_bool(node.get("ro")):
+        raise RuntimeError(
+            f"pinned boot disk {disk_path} became read-only after udevadm settle; refusing mkfs.ext4"
+        )
+    current = capture_disk_identity(lsblk_data, disk_path)
+    if current is None or not disk_identities_match(pinned, current):
+        raise RuntimeError(
+            f"boot disk hardware identity changed after udevadm settle for {disk_path}; refusing mkfs.ext4"
+        )
+    return node
+
+
+def partition_parent_disk(lsblk_data: dict[str, Any], partition_path: str) -> str | None:
+    for node, parent_disk in _iter_devices(lsblk_data.get("blockdevices") or []):
+        if str(node.get("path") or "") == partition_path:
+            return parent_disk
+    return None
+
+
 def _run(cmd: list[str], *, input_text: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
@@ -295,7 +363,7 @@ def _detect_live_medium_source() -> str | None:
     return None
 
 
-def _refuse_rejected(rejected: list[str], boot_disk: str | None) -> None:
+def _log_rejected_rbo_data(rejected: list[str], boot_disk: str | None) -> None:
     for other in rejected:
         print(
             f"rbo_provision: refusing RBO_DATA device {other}: Republic Ballot OS uses one "
@@ -305,73 +373,14 @@ def _refuse_rejected(rejected: list[str], boot_disk: str | None) -> None:
         )
 
 
-def verify_pinned_boot_disk(
-    lsblk_data: dict[str, Any],
-    pinned: dict[str, Any],
-    *,
-    new_partition: str | None = None,
-) -> dict[str, Any]:
-    """Re-verify the pinned boot disk after partition settle and before mkfs.ext4."""
-    disk = _disk_by_path(lsblk_data, str(pinned.get("path") or ""))
-    if disk is None:
-        raise RuntimeError(
-            f"pinned boot disk {pinned.get('path')} disappeared after partition settle"
-        )
-    current = disk_hardware_identity(disk)
-    if current["tran"] != "usb":
-        raise RuntimeError(
-            f"pinned boot disk {pinned.get('path')} is no longer TRAN=usb after partition settle"
-        )
-    if current["ro"]:
-        raise RuntimeError(
-            f"pinned boot disk {pinned.get('path')} became read-only after partition settle"
-        )
-    if current["sysfs"] != pinned.get("sysfs"):
-        raise RuntimeError(
-            f"pinned boot disk sysfs path changed after partition settle: "
-            f"{pinned.get('sysfs')} -> {current['sysfs']}"
-        )
-    pinned_serial = _norm_id(pinned.get("serial"))
-    pinned_wwn = _norm_id(pinned.get("wwn"))
-    if pinned_serial and current["serial"] != pinned_serial:
-        raise RuntimeError(
-            f"pinned boot disk serial changed after partition settle: "
-            f"{pinned_serial} -> {current['serial']}"
-        )
-    if pinned_wwn and current["wwn"] != pinned_wwn:
-        raise RuntimeError(
-            f"pinned boot disk WWN changed after partition settle: "
-            f"{pinned_wwn} -> {current['wwn']}"
-        )
-    if not _has_rbo_boot_signature(disk):
-        raise RuntimeError(
-            f"pinned boot disk {pinned.get('path')} lost its Republic Ballot OS boot signature"
-        )
-    if new_partition:
-        parent = None
-        for node, parent_disk in _iter_devices(lsblk_data.get("blockdevices") or []):
-            if str(node.get("path") or "") == new_partition:
-                parent = parent_disk
-                break
-        if parent != pinned.get("path"):
-            raise RuntimeError(
-                f"new partition {new_partition} is not on the pinned boot disk {pinned.get('path')}"
-            )
-    return disk
-
-
-def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> dict[str, Any]:
-    """Ensure an RBO_DATA volume is available, provisioning the boot USB if safe.
-
-    When ``no_provision`` is true, only an existing RBO_DATA partition on the
-    boot USB stick is returned. ``sfdisk`` and ``mkfs.ext4`` are never invoked.
-    """
+def provision_rbo_data(*, dry_run: bool = False, allow_provision: bool = True) -> dict[str, Any]:
+    """Ensure an RBO_DATA volume is available, provisioning the boot USB if safe."""
     lsblk_data = _read_lsblk()
     medium_src = _detect_live_medium_source()
     boot_disk = detect_boot_disk(lsblk_data, medium_source=medium_src)
 
     accepted, rejected = classify_rbo_data(lsblk_data, boot_disk=boot_disk)
-    _refuse_rejected(rejected, boot_disk)
+    _log_rejected_rbo_data(rejected, boot_disk)
 
     if accepted:
         return {
@@ -381,6 +390,15 @@ def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> 
             "rejected": rejected,
         }
 
+    if not allow_provision:
+        return {
+            "action": "none",
+            "device": None,
+            "boot_disk": boot_disk,
+            "rejected": rejected,
+            "reason": "auto-provisioning is disabled; no existing RBO_DATA partition on the boot USB drive",
+        }
+
     if boot_disk is None:
         return {
             "action": "none",
@@ -388,15 +406,6 @@ def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> 
             "boot_disk": None,
             "rejected": rejected,
             "reason": "the Republic Ballot OS boot USB drive could not be identified",
-        }
-
-    if no_provision:
-        return {
-            "action": "none",
-            "device": None,
-            "boot_disk": boot_disk,
-            "rejected": rejected,
-            "reason": "auto-provisioning is disabled and the boot USB drive has no RBO_DATA partition",
         }
 
     candidate = select_provisionable_boot_usb(lsblk_data, boot_disk_hint=boot_disk)
@@ -410,14 +419,15 @@ def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> 
         }
 
     disk = candidate["disk"]
-    disk_node = _disk_by_path(lsblk_data, disk)
-    if disk_node is None or not _boot_disk_is_eligible(disk_node):
-        raise RuntimeError(f"refusing to provision {disk}: boot disk failed USB/writable/signature checks")
-    pinned = disk_hardware_identity(disk_node)
-
     before_parts = set(candidate["existing_partitions"])
     if dry_run:
         return {"action": "dry-run", "disk": disk, "estimated_free_bytes": candidate["estimated_free_bytes"]}
+
+    pinned = capture_disk_identity(lsblk_data, disk)
+    if pinned is None:
+        raise RuntimeError(f"could not capture hardware identity for boot disk {disk}")
+    if pinned.get("tran") != "usb" or pinned.get("ro") != "0":
+        raise RuntimeError(f"boot disk {disk} is not a writable USB device; refusing to provision")
 
     # Relocate backup GPT header if the hybrid ISO was written to a larger USB stick.
     _run(["sfdisk", "--relocate", "gpt-bak-std", disk], check=False)
@@ -427,6 +437,8 @@ def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> 
     _run(["udevadm", "settle", "--timeout=10"], check=False)
 
     after_data = _read_lsblk()
+    verify_pinned_boot_disk(pinned, after_data)
+
     after_parts: list[str] = []
     for node, parent in _iter_devices(after_data.get("blockdevices") or []):
         if parent == disk and str(node.get("type") or "").lower() == "part":
@@ -439,9 +451,11 @@ def provision_rbo_data(*, dry_run: bool = False, no_provision: bool = False) -> 
         raise RuntimeError(f"expected exactly 1 new partition on {disk}, found {new_parts}")
 
     new_part = new_parts[0]
-    # Re-read hardware identity after settle and before formatting. A hotplug
-    # swap must never cause mkfs.ext4 to run against a different disk.
-    verify_pinned_boot_disk(after_data, pinned, new_partition=new_part)
+    parent = partition_parent_disk(after_data, new_part)
+    if parent != disk or parent != pinned["path"]:
+        raise RuntimeError(
+            f"new partition {new_part} is not on the pinned boot disk {pinned['path']}; refusing mkfs.ext4"
+        )
     _run(["mkfs.ext4", "-F", "-L", LABEL, "-m", "1", new_part], check=True)
     _run(["udevadm", "settle", "--timeout=10"], check=False)
     return {"action": "provisioned", "device": new_part, "disk": disk}
@@ -453,13 +467,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-provision",
         action="store_true",
-        help="Resolve an existing RBO_DATA partition on the boot USB stick only; never run sfdisk or mkfs.ext4",
+        help="Resolve an existing RBO_DATA partition on the boot USB stick only; never run sfdisk or mkfs",
     )
     parser.add_argument("--print-device", action="store_true", help="Print resolved device path only")
     args = parser.parse_args(argv)
 
     try:
-        result = provision_rbo_data(dry_run=args.dry_run, no_provision=args.no_provision)
+        result = provision_rbo_data(dry_run=args.dry_run, allow_provision=not args.no_provision)
     except Exception as exc:
         if args.print_device:
             print(f"rbo_provision error: {exc}", file=sys.stderr)

@@ -37,7 +37,6 @@ DEFAULT_SQUASHFS_PATHS = (
 DEFAULT_STATUS_PATH = Path("/run/rbo-os-verify.json")
 LIVE_MEDIUM_PATH = Path("/run/live/medium")
 CHUNK_SIZE = 1024 * 1024
-_DEV_OVERRIDE_OPT_IN = {"1", "true", "yes"}
 
 
 def compute_file_hashes(path: Path) -> dict[str, Any]:
@@ -179,73 +178,43 @@ def run_boot_verification(
     return result
 
 
-def is_live_boot(live_medium_path: Path | None = None) -> bool:
+def is_live_booted_iso() -> bool:
     """Return True when this process is running from a live-booted ISO."""
-    target = live_medium_path if live_medium_path is not None else LIVE_MEDIUM_PATH
-    try:
-        return target.exists()
-    except OSError:
-        return False
+    return LIVE_MEDIUM_PATH.exists()
 
 
 def _dev_overrides_allowed() -> bool:
-    return os.environ.get("RBO_ALLOW_DEV_OVERRIDES", "").strip().lower() in _DEV_OVERRIDE_OPT_IN
-
-
-def _missing_status(*, live: bool, require_verified: bool) -> dict[str, Any]:
-    if live or require_verified:
-        return {
-            "ok": False,
-            "status": "missing-status",
-            "computed_sha256": None,
-            "computed_sha3_256": None,
-            "detail": (
-                "Boot-time OS verification status is missing. "
-                "Live ISO boots fail closed until /run/rbo-os-verify.json is present."
-            ),
-        }
-    return {
-        "ok": True,
-        "status": "not-booted-live",
-        "computed_sha256": None,
-        "computed_sha3_256": None,
-        "dev_mode": True,
-        "detail": (
-            "Development/test host is not running a live ISO; "
-            "SquashFS verification runs automatically on the booted image."
-        ),
-    }
+    if is_live_booted_iso():
+        return False
+    return os.environ.get("RBO_ALLOW_DEV_OVERRIDES", "").strip() == "1"
 
 
 def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
     status_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: str | None = None
+    tmp_file = tempfile.NamedTemporaryFile(
+        dir=str(status_path.parent),
+        prefix=".rbo-os-verify.",
+        suffix=".tmp",
+        delete=False,
+    )
+    tmp_path = tmp_file.name
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=str(status_path.parent),
-            prefix=".rbo-os-verify.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = handle.name
-            encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
+        tmp_file.write((json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        tmp_file.flush()
+        os.fsync(tmp_file.fileno())
+        tmp_file.close()
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, status_path)
-        tmp_path = None
-        dir_fd = os.open(str(status_path.parent), os.O_RDONLY)
+    except Exception:
         try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    finally:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            tmp_file.close()
+        except Exception:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def read_os_verification_status(
@@ -253,24 +222,35 @@ def read_os_verification_status(
     *,
     require_verified: bool = False,
 ) -> dict[str, Any]:
-    """Read the boot-time verification result for the kiosk UI and Zero Tape.
-
-    On a live-booted ISO (``/run/live/medium`` present) the status is read only
-    from ``/run/rbo-os-verify.json``. ``RBO_OS_VERIFY_STATUS`` is ignored.
-    The environment override is honored only on a non-live host when
-    ``RBO_ALLOW_DEV_OVERRIDES=1``, or when a caller (including tests) passes
-    ``status_path`` explicitly.
-    """
-    live = is_live_boot()
+    """Read the boot-time verification result for the kiosk UI and Zero Tape."""
+    live = is_live_booted_iso()
     target = status_path
     if target is None:
         env = os.environ.get("RBO_OS_VERIFY_STATUS", "").strip()
-        if env and not live and _dev_overrides_allowed():
+        if env and _dev_overrides_allowed():
             target = Path(env)
         else:
+            # Live boots always read the boot-time status file. Dev overrides
+            # are ignored unless RBO_ALLOW_DEV_OVERRIDES=1 and this is not a
+            # live ISO boot.
             target = DEFAULT_STATUS_PATH
     if not target.exists():
-        return _missing_status(live=live, require_verified=require_verified or live)
+        if live or require_verified:
+            return {
+                "ok": False,
+                "status": "missing-status",
+                "computed_sha256": None,
+                "computed_sha3_256": None,
+                "detail": "Boot verification status is missing on a live ISO boot.",
+            }
+        return {
+            "ok": True,
+            "status": "not-booted-live",
+            "computed_sha256": None,
+            "computed_sha3_256": None,
+            "dev_mode": True,
+            "detail": "Live SquashFS verification runs automatically on the booted ISO.",
+        }
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
         if not isinstance(data, dict):

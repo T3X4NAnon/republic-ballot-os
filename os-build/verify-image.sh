@@ -472,7 +472,7 @@ policy_check() {
     echo "MISSING: rbo_provision.py must implement --no-provision" >&2
     failed=1
   fi
-  if ! grep -q 'blkid is required to verify the RBO_DATA label and filesystem type' "${mount_helper}"; then
+  if ! grep -q 'blkid is required to verify the RBO_DATA label and ext4 filesystem type' "${mount_helper}"; then
     echo "MISSING: mount-rbo-data.sh must fail closed when blkid is missing" >&2
     failed=1
   fi
