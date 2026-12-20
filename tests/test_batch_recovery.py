@@ -102,7 +102,7 @@ def test_legacy_batch_checkpoints_still_verify(tmp_path, mock_sane_scanner):
     payload_bytes = canonical_json(payload)
     checkpoint["payload_sha3_256"] = sha3_256_hex(payload_bytes)
     checkpoint["signature_hex"] = encode_hex(
-        sign_bytes(session.secret_key, payload_bytes, deterministic=True)
+        sign_bytes(session.secret_key, payload_bytes)
     )
     part = data_dir / "part_01"
     (part / "state.json").unlink()

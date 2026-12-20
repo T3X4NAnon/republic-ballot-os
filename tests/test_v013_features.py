@@ -598,6 +598,9 @@ def test_missing_status_fails_closed_on_live_boot(tmp_path, monkeypatch):
     dev_result = read_os_verification_status()
     assert dev_result["ok"] is True
     assert dev_result["status"] == "not-booted-live"
+    required = read_os_verification_status(require_verified=True)
+    assert required["ok"] is False
+    assert required["status"] == "missing-status"
 
 
 def test_write_status_uses_atomic_named_temporary_file(tmp_path, monkeypatch):
