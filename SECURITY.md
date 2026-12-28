@@ -32,6 +32,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Forgery of a precinct bundle signature
 - Accidental counting of overvotes or marginal marks
 - Injection of synthetic or simulated ballots into the precinct tally
+- Silent insertion of an unauthorized USB storage device after boot
 - Boot of a writable or networked system that can exfiltrate ballot images
 - Publication of CVRs in scan order, with timestamps or sequential scan numbers
 - Substitution of an unwitnessed signing key
@@ -105,9 +106,10 @@ Debian LTS patch.
 | Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled `state.json` after every accepted ballot; reboot starts a new witnessed keypair as the next part |
 | Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; `Origin` and `Sec-Fetch-Site` checks; per-boot bearer token injected into the kiosk page. This is browser/CSRF hardening on a single-user localhost kiosk, not local-process authentication |
 | Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and per-ballot running snapshots |
-| Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan human adjudication |
+| Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
+| Unauthorized USB storage | After boot, only the pinned boot stick is accepted as USB storage. Any other USB disk stays unmounted, is recorded in the SHA3-256 audit chain, and raises a poll-worker banner until acknowledged. USB scanners, printers, and HID devices do not raise that banner |
 | Secret-key leakage | ML-DSA-65 private key remains in RAM and is never written to disk |
 
 Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
@@ -125,7 +127,10 @@ a deploying jurisdiction's certification step.
    partition of the exact USB drive that booted the system; an `RBO_DATA`
    volume on any other USB stick or disk is logged and never mounted, so
    there is no second USB stick injection surface. Other USB storage stays
-   unmounted. The OS boot partition stays read-only.
+   unmounted. If another USB drive is inserted after boot, the kiosk shows
+   a plain-English alert, records the blocked insertion, and keeps the
+   banner until a poll worker acknowledges it. The OS boot partition stays
+   read-only. See [docs/USB_STORAGE.md](docs/USB_STORAGE.md).
 4. Witness the opening zero tape, including the full public-key fingerprint.
 5. If power fails, leave prior `RBO_DATA` `part_XX/` directories untouched.
    After reboot, read the status-strip count `Prior parts recovered: N ballots`,
@@ -166,6 +171,9 @@ the results on the opening zero tape envelope.
 - [ ] Only the single Republic Ballot OS 32 GB USB stick is used; no second
       USB storage stick is attached
 - [ ] `RBO_DATA` is the auto-created partition on that same boot USB stick
+- [ ] Plugging in a spare USB thumb drive leaves it unmounted, shows the
+      unauthorized USB banner, and records an audit event; USB scanners,
+      printers, keyboards, and mice do not raise that banner
 
 ### Image and boot
 

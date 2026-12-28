@@ -1,0 +1,8 @@
+[Unit]
+Description=Record unauthorized USB storage insertion for %i
+After=local-fs.target
+DefaultDependencies=yes
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rbo-usb-storage-watch.sh %i

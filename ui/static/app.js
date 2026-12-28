@@ -171,6 +171,37 @@ function renderStatus(payload) {
     tape.textContent = session.closing_tape;
   }
   renderTally(session.tally);
+  renderUsbAlert(payload.usb_alert);
+}
+
+function renderUsbAlert(alert) {
+  const banner = document.getElementById("usb-alert");
+  if (!banner) {
+    return;
+  }
+  if (!alert) {
+    banner.hidden = true;
+    banner.removeAttribute("data-event-id");
+    return;
+  }
+  banner.hidden = false;
+  banner.setAttribute("data-event-id", alert.event_id || "");
+  const title = document.getElementById("usb-alert-title");
+  const message = document.getElementById("usb-alert-message");
+  const instruction = document.getElementById("usb-alert-instruction");
+  const details = document.getElementById("usb-alert-details");
+  const ack = document.getElementById("usb-alert-ack");
+  if (title) title.textContent = alert.title || "Unauthorized USB drive blocked";
+  if (message) message.textContent = alert.message || "";
+  if (instruction) instruction.textContent = alert.instruction || "";
+  if (ack) ack.textContent = alert.ack_label || "I removed the USB drive and told the presiding judge";
+  if (details) {
+    const parts = [];
+    if (alert.vendor_id) parts.push("Vendor ID " + alert.vendor_id);
+    if (alert.product_id) parts.push("Product ID " + alert.product_id);
+    if (alert.serial) parts.push("Serial " + alert.serial);
+    details.textContent = parts.length ? "Drive details for the presiding judge: " + parts.join(" · ") : "";
+  }
 }
 
 function appendCell(row, text, className) {
@@ -335,7 +366,28 @@ document.getElementById("verify-btn").addEventListener("click", async () => {
   }
 });
 
+document.getElementById("usb-alert-ack").addEventListener("click", async () => {
+  const banner = document.getElementById("usb-alert");
+  const eventId = banner ? banner.getAttribute("data-event-id") : "";
+  try {
+    await api("/api/usb-alert/ack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event_id: eventId || null })
+    });
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
 refresh().catch((error) => {
   setPill("integrity-pill", "Integrity check failed", "bad");
   console.error(error);
 });
+
+setInterval(() => {
+  refresh().catch((error) => {
+    console.error(error);
+  });
+}, 1500);

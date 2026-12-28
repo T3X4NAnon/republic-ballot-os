@@ -175,10 +175,12 @@ chroot "${CHROOT}" systemctl enable cups.service cups.socket >/dev/null 2>&1 || 
 chroot "${CHROOT}" systemctl enable rbo-os-verify.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-data-mount.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-usb-peripherals.path >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable rbo-usb-storage-scan.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable republic-ballot-kiosk.service >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/verify-os-hash.sh" >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/rbo-usb-peripherals.sh" >/dev/null 2>&1 || true
+chmod 755 "${CHROOT}/usr/local/sbin/rbo-usb-storage-watch.sh" >/dev/null 2>&1 || true
 
 if [[ -e "${CHROOT}/usr/sbin/cups-browsed" ]]; then
   echo "live image must not contain cups-browsed" >&2

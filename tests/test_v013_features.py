@@ -715,6 +715,7 @@ def test_build_iso_squashfs_manifest_heredoc_compiles():
         ROOT / "os-build" / "build-iso.sh",
         ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "mount-rbo-data.sh",
         ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "verify-os-hash.sh",
+        ROOT / "os-build" / "overlay" / "usr" / "local" / "sbin" / "rbo-usb-storage-watch.sh",
         ROOT / "os-build" / "verify-image.sh",
         ROOT / "os-build" / "build-liboqs.sh",
     ):

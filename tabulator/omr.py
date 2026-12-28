@@ -2,7 +2,7 @@
 
 The engine locates the four corner fiducials, maps ballot-spec coordinates onto
 the scanned image with a planar homography, measures each bubble's fill ratio,
-and classifies contests. Marginal and overvote ballots are flagged for human
+and classifies contests. Marginal and overvote ballots are flagged for
 bipartisan adjudication; the software does not guess voter intent.
 """
 
