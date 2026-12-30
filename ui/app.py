@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from tabulator.os_verify import is_live_booted_iso, read_os_verification_status
 from tabulator.scanner import ScannerError
 from tabulator.session import PrecinctSession, SessionError, StorageError
+from tabulator.usb_guard import UsbGuard
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = Path(__file__).resolve().parent / "static"
@@ -35,10 +36,28 @@ app = FastAPI(
 )
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 session = PrecinctSession(work_dir=WORK)
+usb_guard = UsbGuard()
 
 
 class VerifyRequest(BaseModel):
     bundle: dict[str, Any] | None = None
+
+
+class UsbAlertAckRequest(BaseModel):
+    event_id: str | None = None
+
+
+def ingest_usb_events() -> None:
+    """Pull USB watcher events into the open precinct audit log."""
+    usb_guard.poll()
+    if session.state != "open":
+        return
+    pending = usb_guard.pending_session_records()
+    ingested = []
+    for record in pending:
+        if session.record_usb_event(record) is not None:
+            ingested.append(record)
+    usb_guard.mark_session_ingested(ingested)
 
 
 @app.middleware("http")
@@ -98,6 +117,7 @@ def index() -> HTMLResponse:
 
 @app.get("/api/status")
 def api_status() -> dict[str, Any]:
+    ingest_usb_events()
     return {
         "product": "Republic Ballot OS",
         "version": KIOSK_VERSION,
@@ -108,21 +128,47 @@ def api_status() -> dict[str, Any]:
         ),
         "airgap": airgap_report(),
         "session": session.snapshot(),
+        "usb_alert": usb_guard.active_alert() if usb_guard.enabled else None,
     }
 
 
 @app.post("/api/open")
 def api_open() -> dict[str, Any]:
     try:
-        return session.open_precinct()
+        session.open_precinct()
+        ingest_usb_events()
+        return session.snapshot()
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except StorageError as exc:
         raise HTTPException(status_code=507, detail=str(exc)) from exc
 
 
+@app.post("/api/usb-alert/ack")
+def api_usb_alert_ack(body: UsbAlertAckRequest) -> dict[str, Any]:
+    ingest_usb_events()
+    alert = usb_guard.active_alert()
+    event_id = (body.event_id or (alert or {}).get("event_id") or "").strip()
+    if not event_id:
+        raise HTTPException(status_code=409, detail="no unauthorized USB alert is waiting")
+    try:
+        record = usb_guard.dismiss(event_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown USB alert") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ingest_usb_events()
+    return {
+        "ok": True,
+        "dismissed": record,
+        "usb_alert": usb_guard.active_alert() if usb_guard.enabled else None,
+        "session": session.snapshot(),
+    }
+
+
 @app.post("/api/scan")
 def api_scan() -> dict[str, Any]:
+    ingest_usb_events()
     try:
         ballot = session.scan_ballot()
     except SessionError as exc:
@@ -161,6 +207,7 @@ def api_tape() -> dict[str, Any]:
 
 @app.post("/api/close")
 def api_close() -> dict[str, Any]:
+    ingest_usb_events()
     try:
         return session.close_precinct()
     except SessionError as exc:

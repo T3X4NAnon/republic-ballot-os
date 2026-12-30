@@ -1,7 +1,8 @@
 """Append-only SHA3-256 hash-chained precinct audit log.
 
 The audit log records system and session events only: precinct open, zero
-tape printed, hardware or storage errors, and precinct close. Cast Vote
+tape printed, hardware or storage errors, unauthorized USB insertions and
+alert dismissals, and precinct close. Cast Vote
 Records are not chained in scan order; see ``crypto.cvr``. Per-ballot
 acceptance is persisted as a shuffled signed snapshot, not as a timestamped
 audit event.

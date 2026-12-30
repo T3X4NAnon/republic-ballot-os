@@ -102,7 +102,11 @@ The live image ships:
 appears after boot, the udev rule asks systemd to start
 `rbo-data-mount.service`; the helper still mounts it only if it is a
 partition of the boot USB drive. Other USB storage is marked with
-`UDISKS_IGNORE=1`. The mount helper refuses symlink mountpoints and stamp
+`UDISKS_IGNORE=1`. A separate watch rule,
+`/etc/udev/rules.d/99-rbo-usb-storage-watch.rules`, asks systemd to record
+unauthorized USB storage insertions so the kiosk can log them and show a
+poll-worker banner. The mount helper refuses symlink mountpoints and stamp
 files, requires `blkid`, accepts only an `ext4` filesystem labeled
 `RBO_DATA`, and mounts with `-t ext4` and `rw,nosuid,nodev,noexec`. The OS
-boot partition is never remounted writable.
+boot partition is never remounted writable. See
+[docs/USB_STORAGE.md](../docs/USB_STORAGE.md).

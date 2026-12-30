@@ -35,6 +35,10 @@ def test_index_and_static_assets_are_offline():
     assert 'id="fingerprint-pill"' in home.text
     assert 'id="recovery-pill"' in home.text
     assert 'id="accept-status"' in home.text
+    assert 'id="usb-alert"' in home.text
+    assert "Unauthorized USB drive blocked" in home.text
+    assert "Tell the presiding judge" in home.text
+    assert "I removed the USB drive and told the presiding judge" in home.text
     assert KIOSK_TOKEN in home.text
     assert "{{RBO_KIOSK_TOKEN}}" not in home.text
     assert "<input" not in home.text
@@ -65,6 +69,8 @@ def test_index_and_static_assets_are_offline():
     assert "Authorization" in js.text
     assert "fingerprint-pill" in js.text
     assert "Prior parts recovered:" in js.text
+    assert "/api/usb-alert/ack" in js.text
+    assert "usb-alert" in js.text
     assert "ACCEPTED" in js.text
     assert "innerHTML" not in js.text
     assert "textContent" in js.text

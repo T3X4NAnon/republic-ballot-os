@@ -525,6 +525,8 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "hardware_error",
         "storage_error",
         "batch_checkpoint_written",
+        "unauthorized_usb_blocked",
+        "unauthorized_usb_alert_dismissed",
         "precinct_close",
     }
     unexpected = [

@@ -299,6 +299,18 @@ class PrecinctSession:
             return verify_bundle(target)
         return verify_bundle(target)
 
+    def record_usb_event(self, record: dict[str, Any]) -> dict[str, Any] | None:
+        """Append a USB insertion or dismissal event while the precinct is open."""
+        if self.state != "open":
+            return None
+        event = str(record.get("event") or "")
+        if event not in {"unauthorized_usb_blocked", "unauthorized_usb_alert_dismissed"}:
+            return None
+        payload = dict(record.get("payload") or {})
+        payload["usb_audit_hash"] = record.get("hash")
+        payload["usb_audit_recorded_at"] = record.get("recorded_at")
+        return self.audit.record(event, payload)
+
     def snapshot(self) -> dict[str, Any]:
         fingerprint = public_key_fingerprint(self.public_key) if self.public_key else None
         recovery = self._prior_parts_status()
