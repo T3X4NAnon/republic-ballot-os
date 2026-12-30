@@ -156,10 +156,28 @@ add_ipp_queue() {
     ensure_default "${queue}"
     return 0
   fi
-  if lpadmin -p "${queue}" -E -v "${uri}" -m everywhere >/dev/null 2>&1; then
-    log "added IPP Everywhere queue ${queue} -> ${uri}"
-    ensure_default "${queue}"
-    return 0
+  attempt=1
+  while [ "${attempt}" -le 5 ]; do
+    err="$(lpadmin -p "${queue}" -E -v "${uri}" -m everywhere 2>&1 >/dev/null)" && {
+      log "added IPP Everywhere queue ${queue} -> ${uri}"
+      ensure_default "${queue}"
+      return 0
+    }
+    # The IPP-USB endpoint can still be starting when the device is first seen.
+    log "IPP Everywhere queue attempt ${attempt} for ${uri} failed: ${err}"
+    attempt=$((attempt + 1))
+    sleep 2
+  done
+  # Fall back to a driverless PPD generated from the printer itself.
+  if command -v driverless >/dev/null 2>&1; then
+    ppd="/run/rbo-${queue}.ppd"
+    if driverless "${uri}" > "${ppd}" 2>/dev/null && [ -s "${ppd}" ] && lpadmin -p "${queue}" -E -v "${uri}" -P "${ppd}" >/dev/null 2>&1; then
+      rm -f "${ppd}"
+      log "added driverless queue ${queue} -> ${uri}"
+      ensure_default "${queue}"
+      return 0
+    fi
+    rm -f "${ppd}"
   fi
   log "could not create IPP Everywhere queue for ${uri}"
   return 1

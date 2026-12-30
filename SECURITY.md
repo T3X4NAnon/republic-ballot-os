@@ -121,7 +121,7 @@ a deploying jurisdiction's certification step.
 
 1. Boot from the physically locked, write-protected OS stick.
 2. Keep the machine on a UPS.
-3. Use one single 32 GB USB stick only. On first boot, Republic Ballot OS
+3. Use one single USB stick only (16 GB minimum; 32 GB optional). On first boot, Republic Ballot OS
    creates the `ext4` `RBO_DATA` partition on that same boot USB drive and
    mounts it with `nosuid,nodev,noexec`. `RBO_DATA` is accepted only from a
    partition of the exact USB drive that booted the system; an `RBO_DATA`
@@ -168,7 +168,7 @@ the results on the opening zero tape envelope.
 - [ ] Boot order is locked to the verified Republic Ballot OS media
 - [ ] USB boot from unverified media is disabled after the live image is inserted
 - [ ] Chassis is sealed or witnessed; unused ports are blocked
-- [ ] Only the single Republic Ballot OS 32 GB USB stick is used; no second
+- [ ] Only the single Republic Ballot OS USB stick (16 GB minimum; 32 GB optional) is used; no second
       USB storage stick is attached
 - [ ] `RBO_DATA` is the auto-created partition on that same boot USB stick
 - [ ] Plugging in a spare USB thumb drive leaves it unmounted, shows the

@@ -31,6 +31,19 @@ FORBIDDEN_PACKAGES=(
   hplip
   wget
   hannah-foo2zjs
+  alsa-utils
+  alsa-base
+  pulseaudio
+  pipewire
+  wireplumber
+  jackd
+  jackd2
+  speech-dispatcher
+  brltty
+  cron
+  anacron
+  unattended-upgrades
+  packagekit
 )
 
 usage() {
@@ -516,6 +529,36 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking audio and unneeded hardware stripping policy"
+  HW_BLACKLIST="${BUILD_DIR}/modprobe.d/no-unneeded-hardware.conf"
+  if [[ ! -f "${HW_BLACKLIST}" ]]; then
+    echo "MISSING: ${HW_BLACKLIST}" >&2
+    failed=1
+  else
+    for token in snd_hda_intel "install snd /bin/false" soundcore pcspkr snd_usb_audio uvcvideo videodev firewire_core thunderbolt; do
+      if ! grep -q "${token}" "${HW_BLACKLIST}"; then
+        echo "MISSING hardware blacklist entry: ${token}" >&2
+        failed=1
+      fi
+    done
+  fi
+  if ! grep -q 'modprobe.blacklist=snd_hda_intel' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: GRUB kernel command line must blacklist snd_hda_intel and audio modules" >&2
+    failed=1
+  fi
+  for pruned in 'kernel/sound' 'kernel/drivers/media' 'kernel/drivers/net' 'kernel/drivers/bluetooth' 'kernel/drivers/firewire' 'kernel/drivers/thunderbolt' 'update-initramfs'; do
+    if ! grep -q "${pruned}" "${BUILD_DIR}/build-iso.sh"; then
+      echo "MISSING: build-iso.sh must prune/rebuild ${pruned}" >&2
+      failed=1
+    fi
+  done
+  for masked_unit in 'sound.target' 'apt-daily.timer' 'apt-daily-upgrade.timer'; do
+    if ! grep -q "${masked_unit}" "${BUILD_DIR}/build-iso.sh"; then
+      echo "MISSING: build-iso.sh must mask ${masked_unit}" >&2
+      failed=1
+    fi
+  done
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1
@@ -644,6 +687,62 @@ PY
     fi
     echo "installed cups ${cups_version} (>= ${CUPS_VERSION_FLOOR})"
   fi
+  if [[ ! -f "${tmp}/root/etc/modprobe.d/no-unneeded-hardware.conf" ]]; then
+    echo "image is missing /etc/modprobe.d/no-unneeded-hardware.conf" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if find "${tmp}/root/lib/modules" -path '*/kernel/sound*' -o -name 'snd_hda_intel.ko*' 2>/dev/null | grep -q .; then
+    echo "image still contains kernel/sound or snd_hda_intel audio modules" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if ! find "${tmp}/root/lib/modules" -name 'usblp.ko*' 2>/dev/null | grep -q .; then
+    echo "image is missing USB printer kernel driver usblp.ko" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if [[ ! -x "${tmp}/root/usr/bin/xset" ]]; then
+    echo "image is missing xset (x11-xserver-utils); the kiosk X session would exit" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if [[ ! -f "${tmp}/root/etc/systemd/system/getty@tty1.service.d/zz-autologin.conf" ]] \
+    || [[ -e "${tmp}/root/etc/systemd/system/getty@tty1.service.d/autologin.conf" ]]; then
+    echo "image must ship getty@tty1 zz-autologin.conf (and no autologin.conf) so root autologin wins over live-config" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if ! grep -q '^kiosk:' "${tmp}/root/etc/passwd"; then
+    echo "image is missing the unprivileged kiosk user" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if ! grep -q 'runuser -u kiosk' "${tmp}/root/root/.xinitrc" || grep -q -- '--no-sandbox' "${tmp}/root/root/.xinitrc"; then
+    echo "image kiosk session must run Chromium as the kiosk user with its sandbox enabled" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if ! grep -q 'xauth extract /tmp/rbo-kiosk-xauth/Xauthority' "${tmp}/root/root/.xinitrc" || grep -q 'xauth nextract' "${tmp}/root/root/.xinitrc"; then
+    echo "image kiosk session must copy the X cookie with xauth extract (binary); nextract writes text that X clients reject" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if ! grep -q 'chown -R kiosk:kiosk /var/lib/rbo-kiosk' "${tmp}/root/root/.xinitrc"; then
+    echo "image kiosk session must chown /var/lib/rbo-kiosk to kiosk (SquashFS is built -all-root)" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if grep -qE '^(PathExists|MakeDirectory)=' "${tmp}/root/etc/systemd/system/rbo-usb-peripherals.path"; then
+    echo "rbo-usb-peripherals.path must not level-trigger on the directory it watches" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
+  if [[ ! -x "${tmp}/root/usr/sbin/cupsd" ]] || [[ ! -x "${tmp}/root/usr/bin/scanimage" ]]; then
+    echo "image is missing cupsd or scanimage (printer/scanner runtime)" >&2
+    rm -rf "${tmp}"
+    exit 1
+  fi
   rm -rf "${tmp}"
   echo "squashfs inspection PASS"
 }
@@ -686,10 +785,35 @@ case "${1:-}" in
     policy_check
     verify_hashes "${image}"
     inspect_iso_boot "${image}"
-    sibling="$(dirname "${image}")/../work/iso/live/filesystem.squashfs"
-    if [[ -f "${sibling}" ]]; then
-      inspect_squashfs "${sibling}"
+    image_dir="$(cd "$(dirname "${image}")" && pwd)"
+    sibling=""
+    for candidate in \
+      "${image_dir}/live/filesystem.squashfs" \
+      "${image_dir}/../work/iso/live/filesystem.squashfs" \
+      "${image_dir}/../../work/iso/live/filesystem.squashfs" \
+      "${BUILD_DIR}/work/iso/live/filesystem.squashfs"; do
+      if [[ -f "${candidate}" ]]; then
+        sibling="${candidate}"
+        break
+      fi
+    done
+    if [[ -z "${sibling}" ]]; then
+      echo "cannot locate filesystem.squashfs for ${image}; SquashFS inspection did not run" >&2
+      exit 1
     fi
+    # The inspected SquashFS must be the one embedded in this ISO.
+    if command -v xorriso >/dev/null 2>&1; then
+      embedded_tmp="$(mktemp -d)"
+      xorriso -osirrox on -indev "${image}" -extract /live/filesystem.squashfs "${embedded_tmp}/filesystem.squashfs" >/dev/null 2>&1
+      if [[ ! -f "${embedded_tmp}/filesystem.squashfs" ]] \
+        || ! cmp -s "${embedded_tmp}/filesystem.squashfs" "${sibling}"; then
+        echo "SquashFS ${sibling} does not match the filesystem.squashfs embedded in ${image}" >&2
+        rm -rf "${embedded_tmp}"
+        exit 1
+      fi
+      rm -rf "${embedded_tmp}"
+    fi
+    inspect_squashfs "${sibling}"
     echo "image verification PASS"
     ;;
   *)

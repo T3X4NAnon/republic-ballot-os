@@ -352,3 +352,153 @@ def test_udev_watch_rule_does_not_mount_or_run_from_udev():
     assert "RepOS" not in docs
     ui = (ROOT / "ui" / "static" / "index.html").read_text(encoding="utf-8")
     assert "human" not in ui.lower()
+
+
+def test_corrupted_audit_file_is_quarantined_and_sets_integrity_error(tmp_path):
+    persist = tmp_path / "persist"
+    persist.mkdir(parents=True)
+    audit_path = persist / "usb_audit.json"
+    audit_path.write_text("{corrupt json", encoding="utf-8")
+
+    guard = _guard(tmp_path)
+    assert guard.integrity_error is not None
+    assert guard.quarantined_path is not None
+    assert Path(guard.quarantined_path).is_file()
+    assert not audit_path.exists()
+    assert guard.status()["degraded"] is True
+
+    # Observing a new event must NOT silently overwrite or wipe the quarantined state
+    record = guard.observe(_storage_event())
+    assert record is not None
+    assert not audit_path.exists()
+    assert guard.status()["integrity_error"] is not None
+
+    # Tampered hash chain also triggers quarantine + integrity_error
+    tmp2 = tmp_path / "tamper"
+    g2 = _guard(tmp2)
+    g2.observe(_storage_event())
+    tamper_path = tmp2 / "persist" / "usb_audit.json"
+    data = json.loads(tamper_path.read_text(encoding="utf-8"))
+    data["records"][0]["payload"]["serial"] = "TAMPERED_SERIAL"
+    tamper_path.write_text(json.dumps(data), encoding="utf-8")
+
+    g3 = _guard(tmp2)
+    assert g3.integrity_error is not None
+    assert g3.quarantined_path is not None
+    assert Path(g3.quarantined_path).is_file()
+    assert not tamper_path.exists()
+
+
+def test_rapid_drive_swap_on_same_port_fires_new_alert(tmp_path):
+    guard = _guard(tmp_path)
+    first = guard.observe(
+        _storage_event(
+            id_serial_short="",
+            busnum="1",
+            devnum="4",
+        )
+    )
+    assert first is not None
+    guard.dismiss(first["hash"])
+    assert guard.active_alert() is None
+
+    # Identical vendor/product/port/devname with no serial, but new USB devnum from rapid swap
+    second = guard.observe(
+        _storage_event(
+            id_serial_short="",
+            busnum="1",
+            devnum="5",
+        )
+    )
+    assert second is not None
+    assert second["hash"] != first["hash"]
+    assert guard.active_alert() is not None
+    assert guard.active_alert()["event_id"] == second["hash"]
+
+
+def test_kiosk_restart_before_open_preserves_and_ingests_without_duplication(tmp_path, monkeypatch):
+    # First guard instance observes an unauthorized USB before precinct opens
+    guard1 = _guard(tmp_path)
+    recorded = guard1.observe(_storage_event())
+    assert recorded is not None
+
+    # Simulated kiosk restart: brand-new UsbGuard pointing at the same dirs
+    guard2 = _guard(tmp_path)
+    assert guard2.active_alert() is not None
+    assert guard2.active_alert()["event_id"] == recorded["hash"]
+    assert len(guard2.pending_session_records()) == 1
+
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.open_precinct()
+    pending = guard2.pending_session_records()
+    ingested = [r for r in pending if session.record_usb_event(r) is not None]
+    guard2.mark_session_ingested(ingested)
+
+    usb_events = [r for r in session.audit.records if r["event"] == EVENT_BLOCKED]
+    assert len(usb_events) == 1
+
+    # Second simulated kiosk restart after ingestion must NOT duplicate the event
+    guard3 = _guard(tmp_path)
+    assert guard3.pending_session_records() == []
+    assert session.record_usb_event(recorded) is None
+    usb_events_after = [r for r in session.audit.records if r["event"] == EVENT_BLOCKED]
+    assert len(usb_events_after) == 1
+
+
+def test_verify_bundle_rejects_orphaned_usb_dismissal(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.open_precinct()
+    # Record a dismissal with no preceding unauthorized_usb_blocked
+    session.audit.record(
+        EVENT_DISMISSED,
+        {
+            "event_id": "deadbeef" * 8,
+            "dismissed_at": "2026-12-30T00:00:00Z",
+            "vendor_id": "0781",
+            "product_id": "5583",
+            "serial": "ORPHAN",
+        },
+    )
+    session.close_precinct()
+    bundle = session.export_bundle()
+    report = verify_bundle(bundle)
+    assert report["ok"] is False
+    failed = {c["name"]: c for c in report["checks"] if not c["ok"]}
+    assert "usb_dismissal_matches_block" in failed
+
+
+def test_spool_quarantine_permissions_and_nvme_parent_disk(tmp_path):
+    import stat
+    from tabulator.usb_guard import parent_disk_name
+
+    assert parent_disk_name("nvme0n1") == "nvme0n1"
+    assert parent_disk_name("nvme0n1p1") == "nvme0n1"
+    assert parent_disk_name("mmcblk0p2") == "mmcblk0"
+    assert parent_disk_name("sdc1") == "sdc"
+    assert parent_disk_name("vda3") == "vda"
+
+    # Removable block device with empty id_bus still blocks when not in boot allowlist
+    unknown_bus = classify_usb_event(
+        {
+            "action": "add",
+            "subsystem": "block",
+            "devtype": "disk",
+            "kernel_name": "sdd",
+            "id_bus": "",
+            "removable": "1",
+        },
+        boot_disks=["/dev/sdb"],
+    )
+    assert unknown_bus["decision"] == "block"
+
+    guard = _guard(tmp_path)
+    spooled = guard.enqueue_kernel_name("sdc")
+    assert spooled.is_file()
+    assert stat.S_IMODE(spooled.stat().st_mode) == 0o600
+    assert stat.S_IMODE(guard.spool_dir().stat().st_mode) == 0o700
+
+    bad_spool = guard.spool_dir() / "malformed.json"
+    bad_spool.write_text("{not valid json", encoding="utf-8")
+    guard.poll()
+    assert not bad_spool.exists()
+    assert (guard.quarantine_dir() / "malformed.json").is_file()

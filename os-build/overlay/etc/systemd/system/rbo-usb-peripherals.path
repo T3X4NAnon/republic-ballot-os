@@ -2,9 +2,13 @@
 Description=Watch IPP-USB device state for local scanner and printer setup
 
 [Path]
+# Watch for files appearing, changing, or disappearing inside the IPP-USB
+# state directory. Do not use PathExists= or PathExistsGlob= and do not
+# create it here: a level-triggered PathExists= on a directory that keeps
+# existing re-starts the service until systemd's start limit is hit.
+# The initial registration at boot is done by rbo-usb-peripherals.service,
+# and udev starts it again when a USB printer or scanner is plugged in.
 PathChanged=/var/ipp-usb/dev
-PathExists=/var/ipp-usb/dev
-MakeDirectory=yes
 
 [Install]
 WantedBy=multi-user.target

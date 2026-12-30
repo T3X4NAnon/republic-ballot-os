@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT}/os-build"
-OUT_DIR="${BUILD_DIR}/out"
+OUT_DIR="${OUT_DIR:-${BUILD_DIR}/out}"
 WORK_DIR="${BUILD_DIR}/work"
 CHROOT="${WORK_DIR}/chroot"
 PACKAGES="${BUILD_DIR}/packages.list"
@@ -19,7 +19,9 @@ SECURITY_SNAPSHOT_STAMP="${SECURITY_SNAPSHOT_STAMP:-20261219T173317Z}"
 MIRROR="${MIRROR:-https://snapshot.debian.org/archive/debian/${SNAPSHOT_STAMP}/}"
 SECURITY_MIRROR="${SECURITY_MIRROR:-https://snapshot.debian.org/archive/debian-security/${SECURITY_SNAPSHOT_STAMP}/}"
 CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
-IMAGE_NAME="republic-ballot-os-0.1.3-${ARCH}"
+VERSION="${VERSION:-0.1.4}"
+IMAGE_NAME="${IMAGE_NAME:-republic-ballot-os-${VERSION}-${ARCH}}"
+VOLID="${VOLID:-RBO_0_1_3}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -62,6 +64,7 @@ debootstrap --variant=minbase --arch="${ARCH}" "${SUITE}" "${CHROOT}" "${MIRROR}
 echo "==> installing pinned package list"
 mapfile -t PKGS < <(grep -vE '^\s*(#|$)' "${PACKAGES}")
 install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
+install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-unneeded-hardware.conf" "${CHROOT}/etc/modprobe.d/no-unneeded-hardware.conf"
 mount --bind /dev "${CHROOT}/dev"
 mount --bind /proc "${CHROOT}/proc"
 mount --bind /sys "${CHROOT}/sys"
@@ -113,6 +116,7 @@ cp -a "${ROOT}/crypto" "${ROOT}/tabulator" "${ROOT}/ui" \
 cp -a "${ROOT}/demo/sample_election.json" "${CHROOT}/opt/republic-ballot-os/demo/"
 cp -a "${BUILD_DIR}/overlay/." "${CHROOT}/"
 install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-network.conf" "${CHROOT}/etc/modprobe.d/no-network.conf"
+install -D -m 0644 "${BUILD_DIR}/modprobe.d/no-unneeded-hardware.conf" "${CHROOT}/etc/modprobe.d/no-unneeded-hardware.conf"
 
 echo "==> confirming test and ballot-generator helpers are excluded"
 for forbidden in \
@@ -151,7 +155,26 @@ chroot "${CHROOT}" apt-get purge -y cups-browsed avahi-utils libnss-mdns \
 # Compilers and native build tools must not remain in the live image.
 chroot "${CHROOT}" apt-get purge -y gcc g++ cpp make cmake binutils \
   build-essential >/dev/null 2>&1 || true
+# Audio daemons/utilities and unneeded background packages do not belong on an
+# air-gapped ballot tabulator.
+chroot "${CHROOT}" apt-get purge -y alsa-utils alsa-base alsa-ucm-conf \
+  alsa-topology-conf pulseaudio pulseaudio-utils pipewire pipewire-audio \
+  pipewire-pulse pipewire-alsa wireplumber jackd jackd2 speech-dispatcher \
+  espeak-ng brltty sound-theme-freedesktop modemmanager cron anacron \
+  unattended-upgrades packagekit >/dev/null 2>&1 || true
 chroot "${CHROOT}" apt-get autoremove -y >/dev/null 2>&1 || true
+# Purging the "cpp" transitional package also removes x11-xserver-utils, which
+# provides xset for the kiosk session. Put it back from the pinned snapshot and
+# refuse to build an image whose kiosk session cannot run xset.
+if ! chroot "${CHROOT}" sh -c 'command -v xset' >/dev/null 2>&1; then
+  echo "==> restoring x11-xserver-utils (xset) removed by the compiler purge"
+  chroot "${CHROOT}" apt-get install -y --no-install-recommends x11-xserver-utils >/dev/null
+fi
+if ! chroot "${CHROOT}" sh -c 'command -v xset' >/dev/null 2>&1; then
+  echo "live image is missing xset (x11-xserver-utils); the kiosk session would exit" >&2
+  exit 1
+fi
+chroot "${CHROOT}" apt-get clean
 
 if chroot "${CHROOT}" sh -c 'command -v gcc || command -v cc || command -v cmake'; then
   echo "live image must not contain compilers or cmake" >&2
@@ -171,11 +194,23 @@ chroot "${CHROOT}" systemctl mask avahi-daemon.service avahi-daemon.socket \
   cups-browsed.service saned.service saned.socket saned@.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl disable avahi-daemon.service avahi-daemon.socket \
   cups-browsed.service saned.service saned.socket >/dev/null 2>&1 || true
+# Mask audio targets/services and background update/maintenance timers.
+chroot "${CHROOT}" systemctl mask sound.target alsa-restore.service alsa-state.service \
+  ModemManager.service wpa_supplicant.service NetworkManager.service bluetooth.service \
+  packagekit.service unattended-upgrades.service cron.service anacron.service anacron.timer \
+  systemd-timesyncd.service apt-daily.timer apt-daily.service apt-daily-upgrade.timer \
+  apt-daily-upgrade.service dpkg-db-backup.timer dpkg-db-backup.service \
+  e2scrub_all.timer e2scrub_all.service e2scrub_reap.service fstrim.timer fstrim.service \
+  remote-fs.target >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl disable apt-daily.timer apt-daily-upgrade.timer \
+  dpkg-db-backup.timer e2scrub_all.timer e2scrub_reap.service fstrim.timer \
+  remote-fs.target >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable cups.service cups.socket >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-os-verify.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-data-mount.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-usb-peripherals.path >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable rbo-usb-storage-scan.service >/dev/null 2>&1 || true
+chroot "${CHROOT}" systemctl enable rbo-usb-peripherals.service >/dev/null 2>&1 || true
 chroot "${CHROOT}" systemctl enable republic-ballot-kiosk.service >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/verify-os-hash.sh" >/dev/null 2>&1 || true
 chmod 755 "${CHROOT}/usr/local/sbin/mount-rbo-data.sh" >/dev/null 2>&1 || true
@@ -238,12 +273,30 @@ cat > "${CHROOT}/etc/fstab" <<'EOF'
 EOF
 
 # Autologin kiosk session.
+# live-config's systemd generator writes
+# /run/systemd/generator/getty@tty1.service.d/live-config_autologin.conf, which
+# autologins the non-existent live user "user". systemd applies drop-ins in
+# filename order across directories, so this drop-in is named zz-autologin.conf
+# to sort after live-config_autologin.conf and keep the root autologin.
 install -d "${CHROOT}/etc/systemd/system/getty@tty1.service.d"
-cat > "${CHROOT}/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'EOF'
+rm -f "${CHROOT}/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+cat > "${CHROOT}/etc/systemd/system/getty@tty1.service.d/zz-autologin.conf" <<'EOF'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I $TERM
 EOF
+
+# Dedicated unprivileged account for the Chromium kiosk browser. Xorg keeps
+# running from the root tty1 session; only the browser drops privileges so
+# Chromium keeps its own sandbox enabled.
+if ! chroot "${CHROOT}" getent passwd kiosk >/dev/null; then
+  chroot "${CHROOT}" useradd --system --user-group --create-home \
+    --home-dir /var/lib/rbo-kiosk --shell /usr/sbin/nologin \
+    --comment "Republic Ballot OS kiosk browser" kiosk
+fi
+chroot "${CHROOT}" passwd -l kiosk >/dev/null
+install -d -o root -g root -m 0755 "${CHROOT}/var/lib/rbo-kiosk"
+chroot "${CHROOT}" chown kiosk:kiosk /var/lib/rbo-kiosk
 cat > "${CHROOT}/root/.xinitrc" <<'EOF'
 #!/bin/sh
 # Touchscreen kiosk session: keep the panel awake and hide the pointer.
@@ -253,11 +306,164 @@ xset s noblank
 unclutter -idle 0.5 -root &
 openbox &
 sleep 1
-chromium --kiosk --no-first-run --disable-translate --disable-sync \
-  --touch-events=enabled --disable-pinch --overscroll-history-navigation=0 \
-  --noerrdialogs --disable-infobars --disable-session-crashed-bubble \
-  --check-for-update-interval=31536000 \
-  --user-data-dir=/tmp/rbo-kiosk http://127.0.0.1:8080
+# The browser runs as the unprivileged kiosk user with Chromium's sandbox
+# enabled. It gets its own copy of the X cookie (binary format, via xauth
+# extract; nextract would write a text file X clients cannot use); root's
+# cookie stays private.
+# mksquashfs runs with -all-root, so the kiosk home directory is root-owned in
+# the live image. Chromium aborts when HOME is not writable by its user, so hand
+# the home directory to kiosk at session start.
+chown -R kiosk:kiosk /var/lib/rbo-kiosk
+chmod 0755 /var/lib/rbo-kiosk
+install -d -o kiosk -g kiosk -m 0700 /tmp/rbo-kiosk
+install -d -o kiosk -g kiosk -m 0700 /tmp/rbo-kiosk-xauth
+XAUTHORITY="${XAUTHORITY:-/root/.Xauthority}" xauth extract /tmp/rbo-kiosk-xauth/Xauthority "$DISPLAY"
+chown kiosk:kiosk /tmp/rbo-kiosk-xauth/Xauthority
+chmod 0600 /tmp/rbo-kiosk-xauth/Xauthority
+# The browser starts from the tty1 autologin while rbo-os-verify is still hashing
+# the SquashFS, so the localhost kiosk app on 127.0.0.1:8080 is not listening yet.
+# Chromium would show a connection-refused page and never retry, leaving a blank
+# white screen. Show a local startup screen with a large countdown right away
+# (a local file loads instantly, with no server race), then wait until
+# GET http://127.0.0.1:8080/ actually returns HTTP 200 and the countdown has
+# been visible for at least 5 seconds. Only then close the startup screen and
+# open the precinct screen. No keypress is needed.
+#
+# The startup screen is drawn with xmessage instead of a second Chromium.
+# On a cold boot the Chromium startup screen was still initializing when it
+# was closed, and the precinct Chromium that followed then stayed on a blank
+# white "Untitled" tab and never loaded 127.0.0.1:8080. xmessage starts
+# instantly and never touches Chromium, so the precinct browser is the first
+# and only Chromium started in the session.
+START_SECONDS="$(cut -d' ' -f1 /proc/uptime)"
+START_SECONDS="${START_SECONDS%%.*}"
+xsetroot -solid '#001a4d' 2>/dev/null || true
+SPLASH_PID=""
+show_splash() {
+  # $1 = countdown number (or empty)
+  if [ -n "${SPLASH_PID}" ]; then
+    kill "${SPLASH_PID}" 2>/dev/null
+    wait "${SPLASH_PID}" 2>/dev/null
+  fi
+  printf 'REPUBLIC BALLOT OS\n\nStarting Republic Ballot OS\nPlease wait. The screen will open by itself.\n\n%s\n\nGetting the precinct screen ready...\n' "$1" | \
+    xmessage -center -buttons '' \
+      -bg '#001a4d' -fg '#ffd84d' \
+      -fn '-urw-nimbus sans l-bold-r-normal--0-480-0-0-p-0-iso8859-1' \
+      -file - >/dev/null 2>&1 &
+  SPLASH_PID=$!
+}
+uptime_seconds() {
+  cut -d' ' -f1 /proc/uptime | cut -d. -f1
+}
+show_splash 5
+
+# Wait for the precinct server to answer HTTP 200 (up to 10 minutes).
+# A failed check never counts as ready: if python3 cannot run, keep waiting
+# and keep the startup screen up instead of launching the precinct screen early.
+kiosk_http_ready() {
+  python3 - <<'PYREADY'
+import sys
+import urllib.request
+try:
+    with urllib.request.urlopen("http://127.0.0.1:8080/", timeout=3) as response:
+        sys.exit(0 if response.status == 200 else 1)
+except Exception:
+    sys.exit(1)
+PYREADY
+}
+READY=0
+WAIT_DEADLINE=$(( $(date +%s) + 600 ))
+while [ "$(date +%s)" -lt "${WAIT_DEADLINE}" ]; do
+  if kiosk_http_ready; then
+    READY=1
+    break
+  fi
+  ELAPSED=$(( $(uptime_seconds) - START_SECONDS ))
+  LEFT=$(( 5 - ELAPSED ))
+  [ "${LEFT}" -lt 0 ] && LEFT=0
+  show_splash "${LEFT}"
+  sleep 1
+done
+
+# Keep the countdown on screen for at least 5 seconds.
+while :; do
+  ELAPSED=$(( $(uptime_seconds) - START_SECONDS ))
+  [ "${ELAPSED:-0}" -ge 5 ] && break
+  LEFT=$(( 5 - ELAPSED ))
+  show_splash "${LEFT}"
+  sleep 1
+done
+
+if [ "${READY}" -ne 1 ]; then
+  # Never ready: leave the startup screen up rather than a blank error page.
+  show_splash ""
+  wait "${SPLASH_PID}"
+  exit 0
+fi
+
+# Close the startup screen, then open the precinct screen.
+if [ -n "${SPLASH_PID}" ]; then
+  kill "${SPLASH_PID}" 2>/dev/null
+  wait "${SPLASH_PID}" 2>/dev/null
+fi
+sleep 1
+
+start_kiosk_browser() {
+  runuser -u kiosk -- env HOME=/var/lib/rbo-kiosk USER=kiosk LOGNAME=kiosk \
+    XAUTHORITY=/tmp/rbo-kiosk-xauth/Xauthority \
+    chromium --kiosk --no-first-run --disable-translate --disable-sync \
+    --touch-events=enabled --disable-pinch --overscroll-history-navigation=0 \
+    --noerrdialogs --disable-infobars --disable-session-crashed-bubble \
+    --check-for-update-interval=31536000 \
+    --mute-audio \
+    --user-data-dir=/tmp/rbo-kiosk http://127.0.0.1:8080 &
+  KIOSK_PID=$!
+}
+
+# True once the precinct page has loaded: the browser window title then
+# contains "Precinct Tabulator". A blank tab is titled "Untitled - Chromium".
+kiosk_page_loaded() {
+  for w in $(xprop -root _NET_CLIENT_LIST 2>/dev/null | sed 's/.*#//' | tr -d ','); do
+    if xprop -id "${w}" _NET_WM_NAME WM_NAME 2>/dev/null | grep -q 'Precinct Tabulator'; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Watchdog: if the precinct page has not loaded within 60 seconds, restart
+# the browser (up to 3 tries). If it still has not loaded, end this X session
+# so the tty1 autologin starts a fresh one. Poll workers never need to press
+# a key.
+ATTEMPT=1
+while [ "${ATTEMPT}" -le 3 ]; do
+  start_kiosk_browser
+  LOADED=0
+  SECONDS_WAITED=0
+  while [ "${SECONDS_WAITED}" -lt 60 ]; do
+    if kiosk_page_loaded; then
+      LOADED=1
+      break
+    fi
+    if ! kill -0 "${KIOSK_PID}" 2>/dev/null; then
+      break
+    fi
+    sleep 2
+    SECONDS_WAITED=$(( SECONDS_WAITED + 2 ))
+  done
+  if [ "${LOADED}" -eq 1 ]; then
+    wait "${KIOSK_PID}"
+    exit $?
+  fi
+  echo "rbo kiosk: precinct page not loaded after attempt ${ATTEMPT}; restarting browser" >&2
+  kill "${KIOSK_PID}" 2>/dev/null || true
+  pkill -u kiosk -f -- '--user-data-dir=/tmp/rbo-kiosk' 2>/dev/null || true
+  wait "${KIOSK_PID}" 2>/dev/null || true
+  sleep 2
+  ATTEMPT=$(( ATTEMPT + 1 ))
+done
+echo "rbo kiosk: precinct page did not load; restarting the kiosk session" >&2
+exit 0
 EOF
 chmod 755 "${CHROOT}/root/.xinitrc"
 cat > "${CHROOT}/root/.bash_profile" <<'EOF'
@@ -265,6 +471,66 @@ if [ -z "${DISPLAY}" ] && [ "$(tty)" = "/dev/tty1" ]; then
   startx
 fi
 EOF
+
+echo "==> pruning audio and unneeded kernel modules and rebuilding initramfs"
+for kdir in "${CHROOT}"/lib/modules/*; do
+  [[ -d "${kdir}/kernel" ]] || continue
+  kver="$(basename "${kdir}")"
+  # Remove entire sound subsystem and unneeded hardware driver trees while
+  # preserving USB HID, USB storage, USB printers (usblp), USB scanners, and GPU/display.
+  rm -rf \
+    "${kdir}/kernel/sound" \
+    "${kdir}/kernel/drivers/soundwire" \
+    "${kdir}/kernel/drivers/media" \
+    "${kdir}/kernel/drivers/net" \
+    "${kdir}/kernel/drivers/bluetooth" \
+    "${kdir}/kernel/drivers/firewire" \
+    "${kdir}/kernel/drivers/thunderbolt" \
+    "${kdir}/kernel/drivers/infiniband" \
+    "${kdir}/kernel/drivers/isdn" \
+    "${kdir}/kernel/drivers/atm" \
+    "${kdir}/kernel/drivers/nfc" \
+    "${kdir}/kernel/drivers/comedi" \
+    "${kdir}/kernel/drivers/staging" \
+    "${kdir}/kernel/drivers/iio" \
+    "${kdir}/kernel/drivers/mtd" \
+    "${kdir}/kernel/drivers/pcmcia" \
+    "${kdir}/kernel/drivers/w1" \
+    "${kdir}/kernel/drivers/target" \
+    "${kdir}/kernel/drivers/nvdimm" \
+    "${kdir}/kernel/drivers/ufs" \
+    "${kdir}/kernel/drivers/vfio" \
+    "${kdir}/kernel/drivers/xen" \
+    "${kdir}/kernel/drivers/accessibility" \
+    "${kdir}/kernel/drivers/input/joystick" \
+    "${kdir}/kernel/drivers/input/gameport"
+  # Prune unneeded network protocol stacks (preserve ipv4/core/netfilter for loopback & systemd).
+  for net_sub in wireless mac80211 bluetooth nfc can rfkill atm ax25 batman-adv \
+    ceph dccp ieee802154 l2tp mac802154 phonet rds rose rxrpc sctp tipc vmw_vsock \
+    x25 9p sunrpc bridge openvswitch wireguard xfrm mpls nsh hsr qrtr smc \
+    strparser tls wimax caif dsa ifb kcm lapb mctp netrom psample ife; do
+    rm -rf "${kdir}/kernel/net/${net_sub}"
+  done
+  # Prune unused and network filesystems (preserve ext4, fat/exfat, isofs, squashfs, overlayfs).
+  for fs_sub in 9p adfs affs afs befs bfs btrfs cachefiles ceph coda dlm ecryptfs \
+    efs erofs f2fs freevxfs fscache gfs2 hfs hfsplus hpfs jffs2 jfs lockd minix \
+    netfs nfs nfs_common nfsd nilfs2 ocfs2 omfs orangefs qnx4 qnx6 reiserfs romfs \
+    smb sysv ubifs udf ufs vboxsf xfs zonefs cramfs; do
+    rm -rf "${kdir}/kernel/fs/${fs_sub}"
+  done
+  if ! find "${kdir}/kernel/drivers/usb" -name 'usblp.ko*' | grep -q .; then
+    echo "ERROR: USB printer driver usblp.ko missing after module pruning" >&2
+    exit 1
+  fi
+  if [[ -d "${kdir}/kernel/sound" ]]; then
+    echo "ERROR: kernel/sound still present after pruning" >&2
+    exit 1
+  fi
+  chroot "${CHROOT}" depmod -a "${kver}"
+  chroot "${CHROOT}" update-initramfs -u -k "${kver}"
+done
+chroot "${CHROOT}" apt-get clean
+rm -rf "${CHROOT}/var/lib/apt/lists/"*
 
 # Kernel command line: no splash networking helpers, live boot into RAM.
 KERNEL="$(find "${CHROOT}/boot" -maxdepth 1 -type f -name 'vmlinuz-*' | sort | head -n1)"
@@ -281,7 +547,7 @@ fi
 LIBOQS_SO_SHA256="$(sha256sum "${LIBOQS_SO_PATH}" | awk '{print $1}')"
 python3 "${BUILD_DIR}/generate-sbom.py" \
   --chroot "${CHROOT}" \
-  --version "0.1.3" \
+  --version "${VERSION}" \
   --arch "${ARCH}" \
   --liboqs-pin "${BUILD_DIR}/liboqs.pin" \
   --liboqs-so-sha256 "${LIBOQS_SO_SHA256}" \
@@ -306,8 +572,8 @@ build_squashfs() {
 build_squashfs
 
 echo "==> embedding SquashFS SHA-256 and SHA3-256 verification manifest"
-python3 - "${WORK_DIR}/iso/live/filesystem.squashfs" "${WORK_DIR}/iso/live/squashfs-manifest.json" "${OUT_DIR}" <<'PY'
-import hashlib, json, pathlib, sys
+RBO_VERSION="${VERSION}" python3 - "${WORK_DIR}/iso/live/filesystem.squashfs" "${WORK_DIR}/iso/live/squashfs-manifest.json" "${OUT_DIR}" <<'PY'
+import hashlib, json, os, pathlib, sys
 sq = pathlib.Path(sys.argv[1])
 manifest_out = pathlib.Path(sys.argv[2])
 out_dir = pathlib.Path(sys.argv[3])
@@ -325,7 +591,7 @@ with sq.open('rb') as fh:
 d256 = h256.hexdigest()
 d3 = h3.hexdigest()
 payload = {
-    'version': '0.1.3',
+    'version': os.environ.get('RBO_VERSION', '0.1.3'),
     'file': 'filesystem.squashfs',
     'bytes': size,
     'sha256': d256,
@@ -344,8 +610,8 @@ install -D -m 0644 "${WORK_DIR}/iso/live/squashfs-manifest.json" "${INITRD_OVERL
 cat > "${WORK_DIR}/iso/boot/grub/grub.cfg" <<EOF
 set timeout=0
 set default=0
-menuentry "Republic Ballot OS 0.1.3" {
-  linux /live/vmlinuz boot=live toram components nomodeset ipv6.disable=1 net.ifnames=0
+menuentry "Republic Ballot OS ${VERSION}" {
+  linux /live/vmlinuz boot=live toram components nomodeset ipv6.disable=1 net.ifnames=0 modprobe.blacklist=snd_hda_intel,snd_hda_codec,snd_hda_core,snd_pcm,snd,soundcore,pcspkr,snd_pcsp,snd_usb_audio,uvcvideo,videodev,firewire_core,thunderbolt,bluetooth,btusb,iwlwifi,cfg80211,mac80211
   initrd /live/initrd.img
 }
 EOF
@@ -356,7 +622,7 @@ rm -f "${ISO_PATH}"
 # grub-mkrescue writes BIOS and UEFI El Torito images, a hybrid GRUB MBR, and
 # a GPT EFI System partition. A failure here must abort; never emit a
 # data-only ISO.
-if ! grub-mkrescue -o "${ISO_PATH}" "${WORK_DIR}/iso" -- -volid "RBO_0_1_3"; then
+if ! grub-mkrescue -o "${ISO_PATH}" "${WORK_DIR}/iso" -- -volid "${VOLID}"; then
   echo "grub-mkrescue failed to produce a hybrid BIOS+UEFI ISO" >&2
   rm -f "${ISO_PATH}"
   exit 1

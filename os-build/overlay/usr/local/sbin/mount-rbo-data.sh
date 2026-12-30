@@ -3,7 +3,7 @@
 # The live OS boot partition stays read-only. Unlabeled or unrelated USB
 # storage is left unmounted.
 #
-# Republic Ballot OS uses ONE single 32 GB USB stick only. RBO_DATA is
+# Republic Ballot OS uses ONE single USB stick only (16 GB minimum; 32 GB optional). RBO_DATA is
 # provisioned and mounted exclusively on a partition of the exact physical USB
 # drive that booted Republic Ballot OS. If that drive has no RBO_DATA
 # partition, one is created in its trailing unallocated space (never touching

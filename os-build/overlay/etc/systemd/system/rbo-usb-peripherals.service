@@ -6,3 +6,6 @@ Wants=cups.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/rbo-usb-peripherals.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -20,7 +20,7 @@ from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 STATE_FORMAT = "republic-ballot-os-running-state"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
-BUNDLE_VERSION = "0.1.3"
+BUNDLE_VERSION = "0.1.4"
 
 
 class RecordLoadError(ValueError):
@@ -522,6 +522,7 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
     allowed = {
         "precinct_open",
         "zero_tape_printed",
+        "tape_reprint",
         "hardware_error",
         "storage_error",
         "batch_checkpoint_written",
@@ -540,6 +541,30 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "audit log contains system/session events only"
         if not unexpected
         else f"audit log contains per-ballot events: {unexpected}",
+    )
+
+    blocked_ids: set[str] = set()
+    orphaned_dismissals: list[str] = []
+    for record in records:
+        ev = record.get("event")
+        payload = record.get("payload") or {}
+        if ev == "unauthorized_usb_blocked":
+            usb_hash = str(payload.get("usb_audit_hash") or "").strip()
+            rec_hash = str(record.get("hash") or "").strip()
+            if usb_hash:
+                blocked_ids.add(usb_hash)
+            if rec_hash:
+                blocked_ids.add(rec_hash)
+        elif ev == "unauthorized_usb_alert_dismissed":
+            event_id = str(payload.get("event_id") or "").strip()
+            if not event_id or event_id not in blocked_ids:
+                orphaned_dismissals.append(event_id or "<missing>")
+    add(
+        "usb_dismissal_matches_block",
+        not orphaned_dismissals,
+        "every USB alert dismissal references a preceding blocked USB insertion"
+        if not orphaned_dismissals
+        else f"orphaned USB alert dismissal(s) without matching preceding block: {orphaned_dismissals}",
     )
 
 

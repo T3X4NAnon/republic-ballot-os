@@ -79,7 +79,7 @@ def test_lp_timeout_does_not_raise(monkeypatch, tmp_path):
     def fake_run(command, **kwargs):
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr("tabulator.printer.shutil.which", lambda name: "/usr/bin/lp")
+    monkeypatch.setattr("tabulator.printer.shutil.which", lambda name: "/usr/bin/lp" if name == "lp" else None)
     monkeypatch.setattr("tabulator.printer.subprocess.run", fake_run)
     result = emit_receipt("ZERO TAPE", tmp_path / "tape.txt")
     assert result["printed"] is False

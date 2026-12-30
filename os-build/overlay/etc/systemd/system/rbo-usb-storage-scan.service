@@ -5,6 +5,14 @@ Before=republic-ballot-kiosk.service
 
 [Service]
 Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=-/run/republic-ballot-os -/mnt/rbo-data
 Environment=RBO_USB_GUARD=1
 Environment=PYTHONPATH=/opt/republic-ballot-os
 ExecStart=/opt/republic-ballot-os/.venv/bin/python -m tabulator.usb_guard --scan

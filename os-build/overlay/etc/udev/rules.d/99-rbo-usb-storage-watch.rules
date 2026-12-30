@@ -1,7 +1,9 @@
 # Republic Ballot OS — detect unauthorized USB storage inserted after boot.
 # The authorized boot stick and its RBO_DATA partition stay allowed.
-# Other USB storage stays unmounted. This rule only asks systemd to record
-# the insertion. It does not mount anything and it does not run a helper
+# Other USB storage stays unmounted. These rules only ask systemd to record
+# the insertion. They do not mount anything and they do not run a helper
 # from udev, because slow USB devices can exceed udev's event timeout.
 
-ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-storage-watch@%k.service"
+ACTION=="add|change|bind", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_BUS}=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-storage-watch@%k.service"
+ACTION=="add|change|bind", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_USB_INTERFACES}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-storage-watch@%k.service"
+ACTION=="add|change|bind", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_PATH}=="*-usb-*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rbo-usb-storage-watch@%k.service"
