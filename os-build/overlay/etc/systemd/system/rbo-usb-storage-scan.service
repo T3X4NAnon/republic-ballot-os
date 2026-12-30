@@ -1,0 +1,13 @@
+[Unit]
+Description=Scan for unauthorized USB storage already attached at kiosk start
+After=local-fs.target rbo-data-mount.service
+Before=republic-ballot-kiosk.service
+
+[Service]
+Type=oneshot
+Environment=RBO_USB_GUARD=1
+Environment=PYTHONPATH=/opt/republic-ballot-os
+ExecStart=/opt/republic-ballot-os/.venv/bin/python -m tabulator.usb_guard --scan
+
+[Install]
+WantedBy=multi-user.target

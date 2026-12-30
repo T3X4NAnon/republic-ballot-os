@@ -25,6 +25,11 @@ the network unplugged.
 
 No printer or scanner setup wizard is required. The kiosk stays tap-only.
 
+USB scanners and printers may be plugged in after boot. A spare USB thumb
+drive must not be plugged in. If one is inserted, Republic Ballot OS leaves
+it unmounted and shows an unauthorized-USB banner. See
+[USB_STORAGE.md](USB_STORAGE.md).
+
 ## How USB and IPP-USB work offline
 
 Two local paths cover almost every precinct device:

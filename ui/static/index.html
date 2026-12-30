@@ -24,6 +24,14 @@
   </script>
 </head>
 <body>
+  <div id="usb-alert" class="usb-alert" hidden role="alert" aria-live="assertive">
+    <h2 id="usb-alert-title">Unauthorized USB drive blocked</h2>
+    <p id="usb-alert-message">An unauthorized USB drive was plugged into this machine. Republic Ballot OS blocked the drive. It was not opened, and no files were read from it.</p>
+    <p id="usb-alert-instruction">Remove the USB drive now. Tell the presiding judge. Do not use that drive. Leave the Republic Ballot OS boot drive, the ballot scanner, the printer, the keyboard, and the mouse in place.</p>
+    <p id="usb-alert-details" class="usb-alert-details"></p>
+    <button id="usb-alert-ack" type="button">I removed the USB drive and told the presiding judge</button>
+  </div>
+
   <header class="topbar">
     <div>
       <p class="eyebrow">Republic Ballot OS v0.1.3</p>

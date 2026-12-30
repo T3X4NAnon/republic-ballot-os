@@ -462,6 +462,60 @@ policy_check() {
     failed=1
   fi
 
+  echo "==> checking unauthorized USB insertion detection and poll-worker alert"
+  usb_rules="${BUILD_DIR}/overlay/etc/udev/rules.d/99-rbo-usb-storage-watch.rules"
+  usb_helper="${BUILD_DIR}/overlay/usr/local/sbin/rbo-usb-storage-watch.sh"
+  usb_unit="${BUILD_DIR}/overlay/etc/systemd/system/rbo-usb-storage-watch@.service"
+  usb_scan="${BUILD_DIR}/overlay/etc/systemd/system/rbo-usb-storage-scan.service"
+  if [[ ! -f "${usb_rules}" || ! -x "${usb_helper}" || ! -f "${usb_unit}" || ! -f "${usb_scan}" ]]; then
+    echo "MISSING: unauthorized USB storage watch udev/systemd integration" >&2
+    failed=1
+  fi
+  if grep -E '^[^#]*RUN\+=' "${usb_rules}"; then
+    echo "FORBIDDEN: udev must not run the USB storage watch helper from a RUN rule" >&2
+    failed=1
+  fi
+  if ! grep -q 'SYSTEMD_WANTS' "${usb_rules}" || ! grep -q 'rbo-usb-storage-watch@' "${usb_rules}"; then
+    echo "MISSING: udev must trigger rbo-usb-storage-watch@.service via SYSTEMD_WANTS" >&2
+    failed=1
+  fi
+  if ! grep -q 'ENV{ID_BUS}=="usb"' "${usb_rules}"; then
+    echo "MISSING: USB storage watch must match USB block devices only" >&2
+    failed=1
+  fi
+  if [[ ! -f "${ROOT}/tabulator/usb_guard.py" ]]; then
+    echo "MISSING: tabulator/usb_guard.py" >&2
+    failed=1
+  fi
+  if ! grep -q 'unauthorized_usb_blocked' "${ROOT}/crypto/verify_bundle.py" \
+    || ! grep -q 'unauthorized_usb_alert_dismissed' "${ROOT}/crypto/verify_bundle.py"; then
+    echo "MISSING: verifier must allow USB insertion and dismissal audit events" >&2
+    failed=1
+  fi
+  if ! grep -q 'id="usb-alert"' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'Unauthorized USB drive blocked' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'Tell the presiding judge' "${ROOT}/ui/static/index.html" \
+    || ! grep -q '/api/usb-alert/ack' "${ROOT}/ui/static/app.js"; then
+    echo "MISSING: kiosk UI must show a plain-English unauthorized USB alert with acknowledgment" >&2
+    failed=1
+  fi
+  if ! grep -q 'RBO_USB_GUARD=1' "${BUILD_DIR}/overlay/etc/systemd/system/republic-ballot-kiosk.service"; then
+    echo "MISSING: kiosk service must enable the USB storage watcher" >&2
+    failed=1
+  fi
+  if ! grep -q 'rbo-usb-storage-scan.service' "${BUILD_DIR}/build-iso.sh"; then
+    echo "MISSING: build-iso.sh must enable rbo-usb-storage-scan.service" >&2
+    failed=1
+  fi
+  if [[ ! -f "${ROOT}/docs/USB_STORAGE.md" ]]; then
+    echo "MISSING: docs/USB_STORAGE.md operator notes for unauthorized USB detection" >&2
+    failed=1
+  fi
+  if grep -RInE 'RepOS' "${ROOT}/ui" "${ROOT}/docs" "${ROOT}/README.md" "${ROOT}/SECURITY.md" "${ROOT}/tabulator/usb_guard.py"; then
+    echo "FORBIDDEN: public text must say Republic Ballot OS, never a shorthand product name" >&2
+    failed=1
+  fi
+
   if [[ "${failed}" -ne 0 ]]; then
     echo "policy check FAILED" >&2
     exit 1

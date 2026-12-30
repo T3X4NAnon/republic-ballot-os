@@ -1,8 +1,8 @@
 [Unit]
 Description=Republic Ballot OS localhost kiosk tabulator
-After=local-fs.target rbo-os-verify.service rbo-data-mount.service
+After=local-fs.target rbo-os-verify.service rbo-data-mount.service rbo-usb-storage-scan.service
 Requires=rbo-os-verify.service
-Wants=local-fs.target rbo-data-mount.service
+Wants=local-fs.target rbo-data-mount.service rbo-usb-storage-scan.service
 
 [Service]
 Type=simple
@@ -13,6 +13,8 @@ Group=root
 WorkingDirectory=/opt/republic-ballot-os
 Environment=PYTHONUNBUFFERED=1
 Environment=RBO_DATA_DIR=/mnt/rbo-data
+Environment=RBO_USB_GUARD=1
+Environment=RBO_USB_GUARD_DIR=/run/republic-ballot-os/usb-guard
 ExecStart=/opt/republic-ballot-os/.venv/bin/python -m ui.app
 Restart=on-failure
 RestartSec=2

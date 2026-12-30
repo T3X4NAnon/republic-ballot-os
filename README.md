@@ -16,8 +16,10 @@ chain of custody.
 2. Scans hand-marked paper ballots only from a physical USB SANE scanner.
    If no scanner is attached, scanning fails closed with a hardware error.
 3. Reads fiducial marks and bubble fill ratios with a deterministic OMR engine.
-4. Flags overvotes and marginal marks for bipartisan human adjudication.
-5. Keeps a SHA3-256 hash-chained audit log of system and session events.
+4. Flags overvotes and marginal marks for bipartisan adjudication.
+5. Keeps a SHA3-256 hash-chained audit log of system and session events,
+   including unauthorized USB storage insertions and poll-worker alert
+   acknowledgments.
 6. Cryptographically shuffles Cast Vote Records before hashing and signing.
 7. Prints opening and closing paper audit tapes that bind the
    ephemeral ML-DSA-65 public-key fingerprint to the physical machine.
@@ -67,6 +69,14 @@ eSCL URL for `sane-airscan`. mDNS, WS-Discovery, CUPS browsing, and
 `saned` stay disabled, so plug-and-play never leaves the machine. The
 full family list is in [docs/HARDWARE.md](docs/HARDWARE.md).
 
+If any other USB thumb drive or USB disk is plugged in after boot,
+Republic Ballot OS leaves it unmounted, records a tamper-evident audit
+event, and shows a plain-English banner on the Precinct Tabulator
+screen. The banner tells the poll worker to remove the drive and notify
+the presiding judge, and it stays visible until the poll worker taps an
+acknowledgment. USB scanners, printers, keyboards, mice, and the boot
+stick do not raise that banner. See [docs/USB_STORAGE.md](docs/USB_STORAGE.md).
+
 ## Touchscreen kiosk
 
 The live image includes `xserver-xorg-input-libinput` for modern capacitive
@@ -90,7 +100,7 @@ crypto/          ML-DSA-65 signing, SHA3-256 audit log, shuffled CVRs, offline v
 tabulator/       Ballot spec, OMR, scanner, printer, precinct session, RBO_DATA helper
 ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS, light theme by default)
 os-build/        Reproducible Debian minbase live-ISO pipeline and RBO_DATA mount notes
-docs/            Hardware, scanner, and printer notes for clerks and auditors
+docs/            Hardware, scanner, printer, and unauthorized USB storage notes
 demo/            Non-partisan sample election definition
 tests/           pytest suite and printable test-ballot generator
 ```
@@ -148,7 +158,8 @@ test. This helper is confined to `tests/` and is excluded from the live OS:
 ## Ballot secrecy
 
 The SHA3-256 hash-chained audit log records system and session events only:
-precinct open, zero tape printed, hardware or storage errors, and precinct
+precinct open, zero tape printed, hardware or storage errors, unauthorized
+USB storage insertions, poll-worker USB alert acknowledgments, and precinct
 close. Per-ballot acceptance is not written as a timestamped audit event.
 
 Cast Vote Records are **not** stored or exported in scan order. Before each
@@ -183,7 +194,10 @@ FAT32 is a weaker choice for crash consistency. The live image mounts
 **only** that label at `/mnt/rbo-data` with `nosuid,nodev,noexec` and leaves
 random USB storage unmounted. Hotplug asks systemd to start
 `rbo-data-mount.service` instead of running the mount helper directly from
-udev. See [os-build/RBO_DATA.md](os-build/RBO_DATA.md).
+udev. A separate udev rule asks systemd to record unauthorized USB storage
+insertions for the kiosk banner and audit log. See
+[os-build/RBO_DATA.md](os-build/RBO_DATA.md) and
+[docs/USB_STORAGE.md](docs/USB_STORAGE.md).
 
 On every accepted ballot the kiosk freshly shuffles **all** CVRs in the
 current `part_XX`, signs the running snapshot with that part's ephemeral
@@ -321,7 +335,7 @@ certification step.
 | No marks in a contest | Record an undervote |
 | More marks than allowed | Record an overvote and flag the ballot |
 | Fill between blank and firm | Classify as marginal and flag the ballot |
-| Flagged ballot | Exclude from official contest totals until humans adjudicate |
+| Flagged ballot | Exclude from official contest totals until poll workers adjudicate |
 
 The engine does not guess voter intent.
 
