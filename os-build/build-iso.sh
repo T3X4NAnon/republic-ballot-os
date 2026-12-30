@@ -21,7 +21,7 @@ SECURITY_MIRROR="${SECURITY_MIRROR:-https://snapshot.debian.org/archive/debian-s
 CUPS_VERSION_FLOOR="2.4.2-3+deb12u10"
 VERSION="${VERSION:-0.1.4}"
 IMAGE_NAME="${IMAGE_NAME:-republic-ballot-os-${VERSION}-${ARCH}}"
-VOLID="${VOLID:-RBO_0_1_3}"
+VOLID="${VOLID:-RBO_0_1_4}"
 
 # Fixed timestamp so two builds of the same tree produce comparable artifacts.
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1767225600}"
@@ -591,7 +591,7 @@ with sq.open('rb') as fh:
 d256 = h256.hexdigest()
 d3 = h3.hexdigest()
 payload = {
-    'version': os.environ.get('RBO_VERSION', '0.1.3'),
+    'version': os.environ.get('RBO_VERSION', '0.1.4'),
     'file': 'filesystem.squashfs',
     'bytes': size,
     'sha256': d256,
