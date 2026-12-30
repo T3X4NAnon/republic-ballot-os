@@ -107,16 +107,16 @@ function renderStatus(payload) {
   );
   const osVer = payload.os_verification || {};
   if (osVer.status === "verified" && osVer.computed_sha256) {
-    setPill("os-verify-pill", "OS SquashFS: verified (" + osVer.computed_sha256.slice(0, 12) + "…)", "ok");
+    setPill("os-verify-pill", "System verified (" + osVer.computed_sha256.slice(0, 12) + "…)", "ok");
   } else if (osVer.ok) {
-    setPill("os-verify-pill", "OS SquashFS: live ISO check pending", "warn");
+    setPill("os-verify-pill", "System check: verifying software — please wait", "warn");
   } else {
-    setPill("os-verify-pill", "OS SquashFS: VERIFICATION FAILED", "bad");
+    setPill("os-verify-pill", "System check: FAILED — do not use this USB; tell the election lead", "bad");
   }
   const airgap = payload.airgap;
   setPill(
     "airgap-pill",
-    airgap.ok ? "Air-gap: loopback only" : "Air-gap: check interfaces",
+    airgap.ok ? "Air-gap: loopback only" : "Offline check: network hardware active — unplug network cable",
     airgap.ok ? "ok" : "warn"
   );
   const session = payload.session;
@@ -125,13 +125,13 @@ function renderStatus(payload) {
   if (meta) {
     meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
   }
-  setPill("session-pill", "Precinct: " + session.state, session.state === "open" ? "ok" : "warn");
+  setPill("session-pill", (session.state === "open" ? "Precinct: open" : "Precinct: not open yet — open precinct below to start"), session.state === "open" ? "ok" : "warn");
   if (session.rbo_data_active) {
-    setPill("storage-pill", "Storage: RBO_DATA mounted (persistent)", "ok");
+    setPill("storage-pill", "USB save space: ready (saves to this USB)", "ok");
   } else if (session.require_rbo_data) {
     setPill("storage-pill", "Storage: RBO_DATA REQUIRED", "bad");
   } else {
-    setPill("storage-pill", "Storage: RAM-only (sample mode)", "warn");
+    setPill("storage-pill", "USB save space: not ready — running in practice mode (re-flash or check USB)", "warn");
   }
   const openBtn = document.getElementById("open-btn");
   if (openBtn) {
@@ -141,11 +141,11 @@ function renderStatus(payload) {
     const recovered = session.prior_parts_recovered == null ? 0 : session.prior_parts_recovered;
     setPill(
       "recovery-pill",
-      "Prior parts recovered: " + recovered + " ballots",
+      (recovered > 0 ? "Saved records: " + recovered + " earlier ballots restored" : "Saved records: USB ready (0 prior)"),
       session.prior_parts_ok ? "ok" : "bad"
     );
   } else {
-    setPill("recovery-pill", "Prior parts recovered: RBO_DATA not mounted", "warn");
+    setPill("recovery-pill", "Saved records: USB save space not connected yet", "warn");
   }
   if (session.public_key_fingerprint) {
     setPill(
@@ -154,12 +154,16 @@ function renderStatus(payload) {
       "ok"
     );
   } else {
-    setPill("fingerprint-pill", "Key fingerprint: not generated", "warn");
+    setPill("fingerprint-pill", "Signing key: waiting for precinct to open", "warn");
   }
   document.getElementById("scan-sane-btn").disabled = session.state !== "open";
   document.getElementById("close-btn").disabled = session.state !== "open";
   document.getElementById("verify-btn").disabled = !session.has_bundle;
   document.getElementById("export-btn").hidden = !session.has_bundle;
+  showPrintStatus("zero-tape-print", session.zero_tape_print, "Zero tape");
+  showPrintStatus("closing-tape-print", session.closing_tape_print, "Closing tape");
+  const reprintBtn = document.getElementById("reprint-zero-btn");
+  if (reprintBtn) reprintBtn.hidden = !session.zero_tape;
   if (session.zero_tape) {
     const tape = document.getElementById("zero-tape");
     tape.hidden = false;
@@ -338,4 +342,30 @@ document.getElementById("verify-btn").addEventListener("click", async () => {
 refresh().catch((error) => {
   setPill("integrity-pill", "Integrity check failed", "bad");
   console.error(error);
+});
+
+function showPrintStatus(id, status, label) {
+  const box = document.getElementById(id);
+  if (!box) return;
+  if (!status) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  if (status.printed) {
+    box.textContent = label + " sent to the printer" + (status.destination ? " (" + status.destination + ")" : "") + ".";
+    box.className = "print-status ok";
+  } else {
+    box.textContent = label + " DID NOT PRINT: " + (status.detail || "unknown printer error") + ". The tape is shown below; check the printer connection, then press Reprint.";
+    box.className = "print-status fail";
+  }
+}
+
+document.getElementById("reprint-zero-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/reprint", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tape: "zero" }) });
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
 });

@@ -95,6 +95,8 @@ class PrecinctSession:
         self.ballots: list[dict[str, Any]] = []
         self.zero_tape = ""
         self.closing_tape = ""
+        self.zero_tape_print: dict[str, Any] | None = None
+        self.closing_tape_print: dict[str, Any] | None = None
         self.bundle: dict[str, Any] | None = None
         self.opened_at: str | None = None
         self.closed_at: str | None = None
@@ -112,7 +114,7 @@ class PrecinctSession:
         if self.require_data and self.data_root is None:
             raise StorageError(
                 "RBO_DATA persistent storage is required before opening polls. "
-                "Boot from the single 32 GB Republic Ballot OS USB drive that also holds RBO_DATA."
+                "Boot from the single Republic Ballot OS USB drive that also holds RBO_DATA."
             )
         self.reset()
         self.public_key, self.secret_key = generate_keypair()
@@ -129,10 +131,19 @@ class PrecinctSession:
             },
         )
         self.zero_tape = opening_zero_tape(self.spec, fingerprint, self.audit.head, os_verification=os_ver)
-        emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
+        receipt = emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
+        self.zero_tape_print = {
+            "printed": bool(receipt.get("printed")),
+            "detail": str(receipt.get("detail") or ""),
+            "destination": receipt.get("destination"),
+        }
         self.audit.record(
             "zero_tape_printed",
-            {"public_key_fingerprint": fingerprint},
+            {
+                "public_key_fingerprint": fingerprint,
+                "printed": self.zero_tape_print["printed"],
+                "detail": self.zero_tape_print["detail"],
+            },
         )
         if self.data_root is not None:
             self.part_dir = next_part_dir(self.data_root)
@@ -261,7 +272,12 @@ class PrecinctSession:
         bundle_text = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
         try:
             write_fsync(self.work_dir / "precinct_bundle.json", bundle_text)
-            emit_receipt(closing_tape, self.work_dir / "closing_tape.txt")
+            closing_receipt = emit_receipt(closing_tape, self.work_dir / "closing_tape.txt")
+            self.closing_tape_print = {
+                "printed": bool(closing_receipt.get("printed")),
+                "detail": str(closing_receipt.get("detail") or ""),
+                "destination": closing_receipt.get("destination"),
+            }
             if self.part_dir is not None:
                 write_fsync(self.part_dir / "bundle.json", bundle_text)
                 write_fsync(self.part_dir / "closing_tape.txt", closing_tape)
@@ -293,6 +309,29 @@ class PrecinctSession:
             return verify_bundle(target)
         return verify_bundle(target)
 
+    def reprint_tape(self, which: str = "zero") -> dict[str, Any]:
+        """Send the opening zero tape or closing tape to the printer again."""
+        if which == "closing":
+            text = self.closing_tape
+            name = "closing_tape.txt"
+        else:
+            text = self.zero_tape
+            name = "zero_tape.txt"
+        if not text:
+            raise SessionError("no tape is available to reprint yet")
+        receipt = emit_receipt(text, self.work_dir / name)
+        result = {
+            "printed": bool(receipt.get("printed")),
+            "detail": str(receipt.get("detail") or ""),
+            "destination": receipt.get("destination"),
+        }
+        if which == "closing":
+            self.closing_tape_print = result
+        else:
+            self.zero_tape_print = result
+        self.audit.record("tape_reprint", {"tape": which, **result})
+        return result
+
     def snapshot(self) -> dict[str, Any]:
         fingerprint = public_key_fingerprint(self.public_key) if self.public_key else None
         recovery = self._prior_parts_status()
@@ -310,6 +349,8 @@ class PrecinctSession:
             "tally": self.tally(),
             "zero_tape": self.zero_tape,
             "closing_tape": self.closing_tape,
+            "zero_tape_print": self.zero_tape_print,
+            "closing_tape_print": self.closing_tape_print,
             "scanner_mode": detect_scanner_mode(),
             "has_bundle": self.bundle is not None,
             "data_dir": str(self.data_root) if self.data_root else None,

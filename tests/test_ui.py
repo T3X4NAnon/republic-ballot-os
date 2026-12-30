@@ -64,7 +64,7 @@ def test_index_and_static_assets_are_offline():
     assert "demo" not in js.text.lower()
     assert "Authorization" in js.text
     assert "fingerprint-pill" in js.text
-    assert "Prior parts recovered:" in js.text
+    assert "Saved records:" in js.text
     assert "ACCEPTED" in js.text
     assert "innerHTML" not in js.text
     assert "textContent" in js.text
@@ -76,7 +76,7 @@ def test_status_reports_integrity_and_airgap():
     response = client.get("/api/status")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["version"] == "0.1.3"
+    assert payload["version"] == "0.1.4"
     assert payload["integrity"]["algorithm"] == "SHA3-256"
     assert len(payload["integrity"]["root_sha3_256"]) == 64
     assert "interfaces" in payload["airgap"]

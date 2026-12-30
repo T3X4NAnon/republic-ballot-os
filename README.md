@@ -50,8 +50,8 @@ flowchart LR
 | Display | USB or HDMI touchscreen kiosk panel, or a conventional monitor with a mouse |
 | Printer | USB CUPS printer from a county or state office fleet: IPP Everywhere, HP, Brother, Ricoh, Kyocera, Konica Minolta, Xerox, Lexmark, Canon, Epson, Samsung, OKI, and similar open-source Bookworm `main` drivers |
 | Power | UPS sized for the PC, scanner, display, and printer |
-| OS media | Single 32 GB USB stick for the live ISO (standard) |
-| Election Day data | Auto-created `ext4` `RBO_DATA` partition on that same 32 GB USB stick; no second stick is used or accepted |
+| OS media | Single USB stick for the live ISO, 16 GB minimum (32 GB optional/recommended) |
+| Election Day data | Auto-created `ext4` `RBO_DATA` partition on that same USB stick; no second stick is used or accepted |
 | Export media | Separate witnessed media for the signed bundle |
 | Network | None. Unplug Ethernet. Disable Wi-Fi, Bluetooth, and remote-management firmware |
 
@@ -170,11 +170,11 @@ three copies so the RAM keypair is bound out-of-band to the physical machine.
 
 ## Power-loss recovery
 
-Use a UPS plus the single 32 GB Republic Ballot OS USB stick, which carries both the read-only OS and the auto-provisioned `RBO_DATA` partition:
+Use a UPS plus the single Republic Ballot OS USB stick (16 GB minimum; 32 GB optional), which carries both the read-only OS and the auto-provisioned `RBO_DATA` partition:
 
 | Volume | Role |
 | --- | --- |
-| Boot partition of the single 32 GB USB stick | Read-only live image |
+| Boot partition of the single USB stick | Read-only live image |
 | `RBO_DATA` partition on the same USB stick | Per-ballot signed `state.json` snapshots |
 
 `RBO_DATA` is mounted only from a partition of the USB drive that booted Republic Ballot OS. A second or separate USB stick labeled `RBO_DATA` is ignored and never mounted, so there is no second USB stick injection surface. For development, set `RBO_DATA_DIR`. The `RBO_DATA` partition is formatted as

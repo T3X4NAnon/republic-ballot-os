@@ -25,7 +25,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
-KIOSK_VERSION = "0.1.3"
+KIOSK_VERSION = "0.1.4"
 
 app = FastAPI(
     title="Republic Ballot OS Kiosk",
@@ -116,6 +116,21 @@ def api_open() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except StorageError as exc:
         raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+
+@app.post("/api/reprint")
+async def api_reprint(request: Request) -> dict[str, Any]:
+    which = "zero"
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("tape") == "closing":
+            which = "closing"
+    except Exception:
+        which = "zero"
+    try:
+        return session.reprint_tape(which)
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/scan")

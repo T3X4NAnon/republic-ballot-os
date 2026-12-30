@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Starting Republic Ballot OS</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #001a4d; color: #ffffff; }
+    body {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      font-family: Arial, Helvetica, sans-serif; text-align: center;
+    }
+    .brand { font-size: 3.2vw; letter-spacing: 0.25em; color: #ffd84d; font-weight: bold; }
+    h1 { font-size: 5.2vw; margin: 2vh 0 1vh 0; font-weight: bold; }
+    .sub { font-size: 3.4vw; margin: 0 0 3vh 0; color: #ffffff; }
+    #count {
+      font-size: 26vw; line-height: 1; font-weight: bold; color: #ffd84d;
+      min-height: 26vw;
+    }
+    #note { font-size: 3.6vw; margin-top: 3vh; font-weight: bold; }
+    .bar { width: 60vw; height: 2.2vh; background: #0b2f7a; border: 0.4vh solid #ffd84d; margin-top: 4vh; }
+    #fill { height: 100%; width: 0%; background: #ffd84d; }
+  </style>
+</head>
+<body>
+  <div class="brand">REPUBLIC BALLOT OS</div>
+  <h1>Starting Republic Ballot OS</h1>
+  <div class="sub">Please wait. The screen will open by itself.</div>
+  <div id="count">5</div>
+  <div id="note">Getting the precinct screen ready&hellip;</div>
+  <div class="bar"><div id="fill"></div></div>
+  <script>
+    // Local startup screen. It cannot ask the precinct server whether it is
+    // ready (the server rejects requests from other pages), so the kiosk
+    // session script checks for HTTP 200 and switches to the precinct screen.
+    // This page only shows a large, obvious countdown so poll workers know
+    // the machine is still starting and is not frozen.
+    var total = 5;
+    var left = total;
+    var count = document.getElementById("count");
+    var note = document.getElementById("note");
+    var fill = document.getElementById("fill");
+    var dots = 0;
+    function tick() {
+      if (left > 0) {
+        count.textContent = String(left);
+        fill.style.width = Math.round(((total - left) / total) * 100) + "%";
+        left -= 1;
+        setTimeout(tick, 1000);
+      } else {
+        fill.style.width = "100%";
+        dots = (dots + 1) % 4;
+        count.textContent = "";
+        count.style.fontSize = "9vw";
+        count.textContent = "Please wait" + new Array(dots + 1).join(".");
+        note.textContent = "Still getting the precinct screen ready. No need to press anything.";
+        setTimeout(tick, 700);
+      }
+    }
+    tick();
+  </script>
+</body>
+</html>

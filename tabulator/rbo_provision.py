@@ -1,6 +1,6 @@
-"""Safe first-boot RBO_DATA auto-provisioning for the single 32 GB USB stick.
+"""Safe first-boot RBO_DATA auto-provisioning for the single USB stick (16 GB minimum; 32 GB optional).
 
-Republic Ballot OS uses ONE single 32 GB USB stick only. The OS and the
+Republic Ballot OS uses ONE single USB stick (16 GB minimum; 32 GB optional) only. The OS and the
 RBO_DATA partition live on that same physical stick, so there is no second
 USB stick that could be used as an injection surface.
 
@@ -22,8 +22,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -354,11 +358,27 @@ def _read_lsblk() -> dict[str, Any]:
     return json.loads(proc.stdout)
 
 
+def _is_block_device(path: str) -> bool:
+    try:
+        return stat.S_ISBLK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _detect_live_medium_source() -> str | None:
+    """Return the block device holding the live medium, or None.
+
+    With the toram boot option the live medium is copied into RAM, and
+    /run/live/medium is a tmpfs whose findmnt SOURCE is "/dev/shm". That is
+    not a block device, so it must not be treated as the boot medium source:
+    doing so made detect_boot_disk() fail to identify the boot USB and skip
+    RBO_DATA auto-provisioning. When no block-device source is found, return
+    None so the caller falls back to the single eligible RBO USB boot drive.
+    """
     for mp in ("/run/live/medium", "/lib/live/mount/medium"):
         proc = _run(["findmnt", "-n", "-o", "SOURCE", "--target", mp], check=False)
         src = proc.stdout.strip()
-        if proc.returncode == 0 and src.startswith("/dev/"):
+        if proc.returncode == 0 and src.startswith("/dev/") and _is_block_device(src):
             return src
     return None
 
@@ -371,6 +391,178 @@ def _log_rejected_rbo_data(rejected: list[str], boot_disk: str | None) -> None:
             f"{boot_disk or '(unidentified)'}. It will not be mounted.",
             file=sys.stderr,
         )
+
+
+LINUX_FS_TYPE_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+PARTITION_WAIT_SECONDS = 30
+
+
+def _partition_paths(lsblk_data: dict[str, Any], disk: str) -> list[str]:
+    paths: list[str] = []
+    for node, parent in _iter_devices(lsblk_data.get("blockdevices") or []):
+        if parent == disk and str(node.get("type") or "").lower() == "part":
+            p = str(node.get("path") or "")
+            if p.startswith("/dev/"):
+                paths.append(p)
+    return paths
+
+
+def _reload_partition_table(disk: str) -> None:
+    """Ask the kernel to re-read the partition table of the boot USB drive.
+
+    The live image ships sfdisk, blockdev and partx (util-linux) but not
+    partprobe (parted). On the USB stick the kernel sometimes still reports the
+    old partition list right after sfdisk writes the new table, so callers
+    repeat this until the expected partition node shows up.
+    """
+    try:
+        _run(["sync"], check=False)
+    except OSError:
+        pass
+    if shutil.which("blockdev"):
+        _run(["blockdev", "--flushbufs", disk], check=False)
+        _run(["blockdev", "--rereadpt", disk], check=False)
+    if shutil.which("partx"):
+        _run(["partx", "-u", disk], check=False)
+    elif not shutil.which("blockdev"):
+        if shutil.which("partprobe"):
+            _run(["partprobe", disk], check=False)
+        else:
+            _run(["sfdisk", "--reread", disk], check=False)
+    if shutil.which("udevadm"):
+        _run(["udevadm", "settle", "--timeout=10"], check=False)
+
+
+def _wait_for_partition(disk: str, wanted: str | None, before_parts: set[str] | None) -> tuple[dict[str, Any], list[str]]:
+    """Reload the partition table until the wanted (or a new) partition appears.
+
+    Returns the latest lsblk data and the list of matching partition paths.
+    """
+    deadline = time.monotonic() + PARTITION_WAIT_SECONDS
+    while True:
+        _reload_partition_table(disk)
+        data = _read_lsblk()
+        parts = _partition_paths(data, disk)
+        if wanted is not None:
+            found = [p for p in parts if p == wanted]
+        else:
+            found = [p for p in parts if p not in (before_parts or set())]
+        if found or time.monotonic() >= deadline:
+            return data, found
+        time.sleep(1)
+
+
+def _gpt_partitions(disk: str) -> list[dict[str, Any]]:
+    """Read the GPT entries straight from the disk (works even if the kernel has not registered them)."""
+    try:
+        proc = _run(["sfdisk", "--json", disk], check=False)
+        table = json.loads(proc.stdout or "{}").get("partitiontable") or {}
+    except (OSError, ValueError):
+        return []
+    if str(table.get("label") or "").lower() != "gpt":
+        return []
+    parts = table.get("partitions") or []
+    return [p for p in parts if isinstance(p, dict)]
+
+
+def _find_unformatted_data_partition(disk: str) -> str | None:
+    """Return a trailing, blank Linux partition left by an interrupted first boot, or None.
+
+    Only the last GPT entry qualifies, and only when it is an unnamed Linux
+    filesystem partition in the space after the boot partitions. The caller
+    still checks that the partition carries no filesystem signature.
+    """
+    parts = _gpt_partitions(disk)
+    if len(parts) < 2:
+        return None
+    last = parts[-1]
+    node = str(last.get("node") or "")
+    if not node.startswith("/dev/"):
+        return None
+    if str(last.get("type") or "").upper() != LINUX_FS_TYPE_GUID:
+        return None
+    if str(last.get("name") or "").strip():
+        return None
+    try:
+        start = int(last.get("start") or 0)
+        size = int(last.get("size") or 0)
+        prev_end = max(int(p.get("start") or 0) + int(p.get("size") or 0) for p in parts[:-1])
+    except (TypeError, ValueError):
+        return None
+    if start < prev_end:
+        return None
+    if size * 512 < MIN_FREE_BYTES:
+        return None
+    return node
+
+
+def _partition_is_blank(part: str) -> bool:
+    """True only when wipefs finds no filesystem, RAID or other signature on the partition."""
+    if not shutil.which("wipefs"):
+        return False
+    try:
+        proc = _run(["wipefs", "--no-act", "--noheadings", "--output", "TYPE", part], check=False)
+    except OSError:
+        return False
+    if proc.returncode != 0:
+        return False
+    if proc.stdout.strip():
+        return False
+    try:
+        probe = _run(["blkid", "-p", "-o", "value", "-s", "TYPE", part], check=False)
+    except OSError:
+        return False
+    return not probe.stdout.strip()
+
+
+
+def _recover_unformatted_data_partition(
+    lsblk_data: dict[str, Any],
+    boot_disk: str | None,
+    *,
+    dry_run: bool,
+    pinned: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Format a blank trailing Linux partition on the boot USB as RBO_DATA.
+
+    This finishes first-boot provisioning when an earlier boot created the
+    partition but stopped before mkfs.ext4. Returns None when there is no such
+    safe partition, so the caller keeps its normal answer.
+    """
+    if boot_disk is None:
+        return None
+    disk_node = find_disk_node(lsblk_data, boot_disk)
+    if not boot_disk_is_eligible(disk_node):
+        return None
+    part = _find_unformatted_data_partition(boot_disk)
+    if part is None:
+        return None
+    if pinned is None:
+        pinned = capture_disk_identity(lsblk_data, boot_disk)
+    if pinned is None or pinned.get("tran") != "usb" or pinned.get("ro") != "0":
+        return None
+    after_data, found = _wait_for_partition(boot_disk, part, None)
+    if not found:
+        return None
+    verify_pinned_boot_disk(pinned, after_data)
+    if partition_parent_disk(after_data, part) != pinned["path"]:
+        return None
+    node = None
+    for n, _parent in _iter_devices(after_data.get("blockdevices") or []):
+        if str(n.get("path") or "") == part:
+            node = n
+            break
+    if node is None or str(node.get("label") or "") or str(node.get("fstype") or ""):
+        return None
+    if not _partition_is_blank(part):
+        return None
+    if dry_run:
+        return {"action": "dry-run", "disk": boot_disk, "device": part}
+    _run(["mkfs.ext4", "-F", "-L", LABEL, "-m", "1", part], check=True)
+    if shutil.which("udevadm"):
+        _run(["udevadm", "settle", "--timeout=10"], check=False)
+    return {"action": "provisioned", "device": part, "disk": boot_disk}
+
 
 
 def provision_rbo_data(*, dry_run: bool = False, allow_provision: bool = True) -> dict[str, Any]:
@@ -410,6 +602,9 @@ def provision_rbo_data(*, dry_run: bool = False, allow_provision: bool = True) -
 
     candidate = select_provisionable_boot_usb(lsblk_data, boot_disk_hint=boot_disk)
     if candidate is None:
+        recovered = _recover_unformatted_data_partition(lsblk_data, boot_disk, dry_run=dry_run)
+        if recovered is not None:
+            return recovered
         return {
             "action": "none",
             "device": None,
@@ -429,24 +624,24 @@ def provision_rbo_data(*, dry_run: bool = False, allow_provision: bool = True) -
     if pinned.get("tran") != "usb" or pinned.get("ro") != "0":
         raise RuntimeError(f"boot disk {disk} is not a writable USB device; refusing to provision")
 
+    pending = _find_unformatted_data_partition(disk)
+    if pending is not None:
+        recovered = _recover_unformatted_data_partition(
+            lsblk_data, boot_disk, dry_run=dry_run, pinned=pinned
+        )
+        if recovered is not None:
+            return recovered
+
     # Relocate backup GPT header if the hybrid ISO was written to a larger USB stick.
     _run(["sfdisk", "--relocate", "gpt-bak-std", disk], check=False)
     # Append a single Linux filesystem partition in the trailing unallocated space.
     _run(["sfdisk", "--append", "--no-reread", disk], input_text=",+,L\n", check=True)
-    _run(["partprobe", disk], check=False)
-    _run(["udevadm", "settle", "--timeout=10"], check=False)
-
-    after_data = _read_lsblk()
+    # Ask the kernel to re-read the partition table so the new partition
+    # appears, retrying for a short while: right after sfdisk writes the table
+    # on the USB stick the kernel can still report only the old partitions.
+    after_data, new_parts = _wait_for_partition(disk, None, before_parts)
     verify_pinned_boot_disk(pinned, after_data)
 
-    after_parts: list[str] = []
-    for node, parent in _iter_devices(after_data.get("blockdevices") or []):
-        if parent == disk and str(node.get("type") or "").lower() == "part":
-            p = str(node.get("path") or "")
-            if p.startswith("/dev/"):
-                after_parts.append(p)
-
-    new_parts = [p for p in after_parts if p not in before_parts]
     if len(new_parts) != 1:
         raise RuntimeError(f"expected exactly 1 new partition on {disk}, found {new_parts}")
 

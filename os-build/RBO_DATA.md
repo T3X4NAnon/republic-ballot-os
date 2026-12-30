@@ -1,13 +1,13 @@
 # Election Day Persistent Storage (`RBO_DATA`)
 
-Starting in **v0.1.3**, Republic Ballot OS uses **one single 32 GB USB stick
-only**. The read-only OS and the `RBO_DATA` partition live on that same
+Republic Ballot OS uses **one single USB stick only** (since v0.1.3).
+Starting in **v0.1.4**, the minimum stick size is **16 GB**; 32 GB is optional/recommended. The read-only OS and the `RBO_DATA` partition live on that same
 physical stick, so there is no second USB stick that could become an
 injection surface. Operators never have to format `ext4` by hand.
 
-## Single 32 GB USB stick only
+## Single USB stick only (16 GB minimum)
 
-1. Flash `republic-ballot-os-0.1.3-amd64.iso` to a 32 GB USB drive.
+1. Flash `republic-ballot-os-0.1.4-amd64.iso` to a USB drive of at least 16 GB (32 GB optional).
 2. Boot the precinct PC from that USB drive.
 3. On first boot, `rbo-data-mount.service` (`/usr/local/sbin/mount-rbo-data.sh`
    and `tabulator/rbo_provision.py`) identifies the exact physical USB drive
@@ -106,3 +106,19 @@ partition of the boot USB drive. Other USB storage is marked with
 files, requires `blkid`, accepts only an `ext4` filesystem labeled
 `RBO_DATA`, and mounts with `-t ext4` and `rw,nosuid,nodev,noexec`. The OS
 boot partition is never remounted writable.
+
+## Early Voting Daily-Stick Protocol
+
+For early voting, each voting day uses its own fresh Republic Ballot OS USB
+stick (16 GB minimum; 32 GB optional/recommended).
+
+1. **Before the day:** prepare one fresh stick per early-voting day and label
+   it with the voting site and the date.
+2. **Each morning:** boot that day's stick and print a fresh witnessed zero
+   tape before polls open.
+3. **At close of polls each evening:** print the signed daily tape, shut down,
+   pull that day's stick, and seal it in a tamper-evident bag together with
+   that day's paper ballot box.
+
+Each day's stick and that day's paper ballot box then travel and are stored
+together, giving a 1-to-1 daily physical and cryptographic audit trail.

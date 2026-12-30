@@ -67,7 +67,7 @@ def verify_squashfs(
     expected_sha256 = str(expected_manifest.get("sha256") or "").strip().lower()
     expected_sha3_256 = str(expected_manifest.get("sha3_256") or "").strip().lower()
     expected_bytes = expected_manifest.get("bytes")
-    version = str(expected_manifest.get("version") or "0.1.3")
+    version = str(expected_manifest.get("version") or "0.1.4")
 
     if len(expected_sha256) != 64 or len(expected_sha3_256) != 64:
         return {
