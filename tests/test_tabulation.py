@@ -173,3 +173,80 @@ def test_legacy_mldsa65_bundle_verifies_with_legacy_indicator(session, mock_sane
     assert report["legacy_algorithm"] is True
     alg_check = next(c for c in report["checks"] if c["name"] == "algorithm")
     assert "legacy" in alg_check["detail"].lower()
+
+
+def _resign_for_policy_test(bundle, fmt, algorithm):
+    from crypto.audit_log import canonical_json, sha3_256_hex
+    from crypto.pq_sign import encode_hex, generate_keypair, public_key_fingerprint, sign_bytes
+
+    document = deepcopy(bundle)
+    document["format"] = fmt
+    public_key, secret_key = generate_keypair(algorithm=algorithm)
+    payload = canonical_json(document["payload"])
+    document["algorithm"] = algorithm
+    document["payload_sha3_256"] = sha3_256_hex(payload)
+    document["public_key_hex"] = encode_hex(public_key)
+    document["public_key_fingerprint"] = public_key_fingerprint(public_key, algorithm=algorithm)
+    document["signature_hex"] = encode_hex(sign_bytes(secret_key, payload, algorithm=algorithm))
+    return document
+
+
+def test_cnsa2_policy_gate_for_legacy_and_current_records(session, mock_sane_scanner, tmp_path, capsys):
+    import json
+
+    from crypto import verify_bundle as verifier
+
+    session.open_precinct()
+    session.scan_ballot()
+    session.close_precinct()
+    base = session.export_bundle()
+
+    formats = [
+        (verifier.BUNDLE_FORMAT, "bundle.json", verifier.verify_bundle),
+        (verifier.STATE_FORMAT, "state.json", verifier.verify_state),
+        (verifier.BATCH_FORMAT, "batch_0001.json", verifier.verify_checkpoint),
+    ]
+    for algorithm in ("ML-DSA-65", "ML-DSA-87"):
+        legacy = algorithm == "ML-DSA-65"
+        for fmt, filename, check in formats:
+            document = _resign_for_policy_test(base, fmt, algorithm)
+            directory = tmp_path / (algorithm + "-" + filename.replace(".", "-"))
+            part = directory / "part_01"
+            part.mkdir(parents=True)
+            path = part / filename
+            path.write_text(json.dumps(document), encoding="utf-8")
+
+            default = check(document)
+            assert default["ok"] is True, default
+            assert default["legacy_algorithm"] is legacy
+            if legacy:
+                assert default["warnings"] == [verifier.LEGACY_WARNING]
+                detail = next(c["detail"] for c in default["checks"] if c["name"] == "algorithm")
+                assert "WARNING" in detail
+            else:
+                assert not default.get("warnings")
+
+            strict = check(document, allow_legacy=False)
+            assert strict["ok"] is (not legacy), strict
+            assert not strict.get("warnings")
+            assert verifier.verify_signed_document(document, allow_legacy=False)["ok"] is (not legacy)
+
+            default_dir = verifier.verify_path(directory)
+            assert default_dir["ok"] is True, default_dir
+            assert default_dir["legacy_algorithm"] is legacy
+            assert bool(default_dir.get("warnings")) is legacy
+            strict_dir = verifier.verify_path(directory, allow_legacy=False)
+            assert strict_dir["ok"] is (not legacy), strict_dir
+            if legacy:
+                assert strict_dir["combined_tally"] is None
+
+            for target in (path, directory):
+                assert verifier.main([str(target)]) == 0
+                output = capsys.readouterr().out
+                assert ("WARNING: legacy ML-DSA-65" in output) is legacy
+
+                assert verifier.main(["--require-cnsa2", str(target)]) == (1 if legacy else 0)
+                capsys.readouterr()
+                assert verifier.main(["--json", "--require-cnsa2", str(target)]) == (1 if legacy else 0)
+                report = json.loads(capsys.readouterr().out)
+                assert report["ok"] is (not legacy)

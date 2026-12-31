@@ -9,6 +9,7 @@ entire native binding in this file.
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import ctypes.util
 import os
@@ -56,24 +57,62 @@ def _spec_for(algorithm: bytes) -> tuple[int, int, int]:
     return spec
 
 
-def keypair(algorithm: bytes = ALGORITHM) -> tuple[bytes, bytes]:
+def _binary(data: bytes | bytearray):
+    # Pass binary data to liboqs without copying mutable secret buffers.
+    if isinstance(data, bytearray):
+        if not data:
+            return b""
+        return (ctypes.c_char * len(data)).from_buffer(data)
+    return data
+
+
+def wipe(buffer: bytearray) -> None:
+    # Overwrite a mutable secret-key buffer in place.
+    if not isinstance(buffer, bytearray):
+        raise TypeError("only mutable bytearray buffers can be wiped")
+    if not buffer:
+        return
+    view = (ctypes.c_char * len(buffer)).from_buffer(buffer)
+    try:
+        lib = _LIB
+        if lib is not None:
+            try:
+                lib.OQS_MEM_cleanse(view, len(buffer))
+                return
+            except (AttributeError, OSError, ctypes.ArgumentError, TypeError, ValueError):
+                pass
+        ctypes.memset(ctypes.addressof(view), 0, len(buffer))
+    finally:
+        del view
+
+
+def keypair(algorithm: bytes = ALGORITHM, *, mutable: bool = False):
     """Generate an ML-DSA keypair as raw FIPS 204 byte strings."""
     pub_len, sec_len, _ = _spec_for(algorithm)
     lib, sig = _handle(algorithm)
     public_key = ctypes.create_string_buffer(pub_len)
     secret_key = ctypes.create_string_buffer(sec_len)
-    status = lib.OQS_SIG_keypair(sig, public_key, secret_key)
-    if status != OQS_SUCCESS:
+    try:
+        status = lib.OQS_SIG_keypair(sig, public_key, secret_key)
+        if status != OQS_SUCCESS:
+            raise LiboqsError(f"liboqs {algorithm.decode('ascii')} key generation failed")
+        public_bytes = public_key.raw[:pub_len]
+        if mutable:
+            secret_bytes = bytearray(sec_len)
+            view = _binary(secret_bytes)
+            try:
+                ctypes.memmove(view, secret_key, sec_len)
+            finally:
+                del view
+        else:
+            secret_bytes = secret_key.raw[:sec_len]
+        return public_bytes, secret_bytes
+    finally:
         _cleanse(lib, secret_key)
-        raise LiboqsError(f"liboqs {algorithm.decode('ascii')} key generation failed")
-    public_bytes = public_key.raw[:pub_len]
-    secret_bytes = secret_key.raw[:sec_len]
-    _cleanse(lib, secret_key)
-    return public_bytes, secret_bytes
 
 
 def sign(
-    secret_key: bytes,
+    secret_key: bytes | bytearray,
     message: bytes,
     context: bytes,
     algorithm: bytes = ALGORITHM,
@@ -87,18 +126,29 @@ def sign(
     lib, sig = _handle(algorithm)
     signature = ctypes.create_string_buffer(sig_len)
     signature_len = ctypes.c_size_t(0)
-    secret_buf = ctypes.create_string_buffer(secret_key, sec_len)
-    status = lib.OQS_SIG_sign_with_ctx_str(
-        sig,
-        signature,
-        ctypes.byref(signature_len),
-        message,
-        len(message),
-        context,
-        len(context),
-        secret_buf,
-    )
-    _cleanse(lib, secret_buf)
+    borrowed = isinstance(secret_key, bytearray)
+    secret_buf = _binary(secret_key) if borrowed else ctypes.create_string_buffer(secret_key, sec_len)
+    message_buf = None
+    context_buf = None
+    try:
+        message_buf = _binary(message)
+        context_buf = _binary(context)
+        status = lib.OQS_SIG_sign_with_ctx_str(
+            sig,
+            signature,
+            ctypes.byref(signature_len),
+            message_buf,
+            len(message),
+            context_buf,
+            len(context),
+            secret_buf,
+        )
+    finally:
+        try:
+            if not borrowed:
+                _cleanse(lib, secret_buf)
+        finally:
+            del secret_buf, message_buf, context_buf
     if status != OQS_SUCCESS or signature_len.value != sig_len:
         raise LiboqsError(f"liboqs {algorithm.decode('ascii')} signing failed")
     return signature.raw[:sig_len]
@@ -116,17 +166,23 @@ def verify(
     if len(public_key) != pub_len or len(signature) != sig_len:
         return False
     lib, sig = _handle(algorithm)
-    status = lib.OQS_SIG_verify_with_ctx_str(
-        sig,
-        message,
-        len(message),
-        signature,
-        len(signature),
-        context,
-        len(context),
-        public_key,
-    )
-    return status == OQS_SUCCESS
+    buffers = []
+    try:
+        for item in (message, signature, context, public_key):
+            buffers.append(_binary(item))
+        status = lib.OQS_SIG_verify_with_ctx_str(
+            sig,
+            buffers[0],
+            len(message),
+            buffers[1],
+            len(signature),
+            buffers[2],
+            len(context),
+            buffers[3],
+        )
+        return status == OQS_SUCCESS
+    finally:
+        buffers.clear()
 
 
 def _handle(algorithm: bytes = ALGORITHM) -> tuple[ctypes.CDLL, int]:
@@ -151,10 +207,13 @@ def _load() -> ctypes.CDLL:
     if _LIB is not None:
         return _LIB
     path = _find_library()
-    lib = ctypes.CDLL(path)
-    lib.path = path
-    _bind(lib)
-    lib.OQS_init()
+    try:
+        lib = ctypes.CDLL(path)
+        lib.path = path
+        _bind(lib)
+        lib.OQS_init()
+    except (OSError, AttributeError) as exc:
+        raise LiboqsError(f"could not load or bind liboqs at {path}: {exc}") from exc
     _LIB = lib
     return lib
 
@@ -252,7 +311,33 @@ def _find_library() -> str:
     )
 
 
+def cleanup() -> None:
+    # Free cached signature handles. Safe to call repeatedly, including at shutdown.
+    try:
+        lib = globals().get("_LIB")
+        cached = globals().get("_SIGS")
+        if not cached:
+            return
+        handles = list(cached.values())
+        cached.clear()
+        if lib is None:
+            return
+        for handle in handles:
+            try:
+                lib.OQS_SIG_free(handle)
+            except Exception:
+                # The shared library or interpreter state may already be unloading.
+                pass
+    except Exception:
+        pass
+
+
+_free_cached_sigs = cleanup
+atexit.register(cleanup)
+
+
 def _bind(lib: ctypes.CDLL) -> None:
+    lib.OQS_init.argtypes = []
     lib.OQS_init.restype = None
     lib.OQS_SIG_alg_is_enabled.argtypes = [ctypes.c_char_p]
     lib.OQS_SIG_alg_is_enabled.restype = ctypes.c_int
@@ -261,31 +346,33 @@ def _bind(lib: ctypes.CDLL) -> None:
     lib.OQS_SIG_new.argtypes = [ctypes.c_char_p]
     lib.OQS_SIG_new.restype = ctypes.c_void_p
     lib.OQS_SIG_free.argtypes = [ctypes.c_void_p]
+    lib.OQS_SIG_free.restype = None
     lib.OQS_SIG_keypair.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     lib.OQS_SIG_keypair.restype = ctypes.c_int
     lib.OQS_SIG_sign_with_ctx_str.argtypes = [
         ctypes.c_void_p,
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_size_t),
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
     ]
     lib.OQS_SIG_sign_with_ctx_str.restype = ctypes.c_int
     lib.OQS_SIG_verify_with_ctx_str.argtypes = [
         ctypes.c_void_p,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.c_size_t,
-        ctypes.c_char_p,
+        ctypes.c_void_p,
     ]
     lib.OQS_SIG_verify_with_ctx_str.restype = ctypes.c_int
     lib.OQS_MEM_cleanse.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.OQS_MEM_cleanse.restype = None
 
 
 def _cleanse(lib: ctypes.CDLL, buf: ctypes.Array) -> None:

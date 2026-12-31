@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from PIL import Image
 from crypto.audit_log import AuditLog, canonical_json, sha3_256_hex, utc_now
 from crypto.cvr import make_exported_cvr, prepare_exported_cvrs
 from crypto.durable import unlink_fsync, write_fsync
+from crypto import liboqs
 from crypto.pq_sign import (
     ALGORITHM,
     encode_hex,
@@ -86,10 +88,23 @@ class PrecinctSession:
         self.os_verification_path = Path(os_verification_path) if os_verification_path is not None else None
         self.reset()
 
+    def _wipe_secret_key(self) -> None:
+        finalizer = getattr(self, "_key_finalizer", None)
+        key = getattr(self, "secret_key", None)
+        try:
+            if isinstance(key, bytearray):
+                liboqs.wipe(key)
+        finally:
+            if finalizer is not None:
+                finalizer.detach()
+                self._key_finalizer = None
+            self.secret_key = None
+
     def reset(self) -> None:
+        self._wipe_secret_key()
         self.state = "closed"
         self.public_key: bytes | None = None
-        self.secret_key: bytes | None = None
+        self.secret_key: bytearray | None = None
         self.audit = AuditLog()
         self.cvr_bodies: list[dict[str, Any]] = []
         self.ballots: list[dict[str, Any]] = []
@@ -117,7 +132,8 @@ class PrecinctSession:
                 "Boot from the single Republic Ballot OS USB drive that also holds RBO_DATA."
             )
         self.reset()
-        self.public_key, self.secret_key = generate_keypair()
+        self.public_key, self.secret_key = generate_keypair(mutable=True)
+        self._key_finalizer = weakref.finalize(self, liboqs.wipe, self.secret_key)
         self.opened_at = utc_now()
         self.state = "open"
         fingerprint = public_key_fingerprint(self.public_key)
@@ -293,7 +309,8 @@ class PrecinctSession:
         self.bundle = bundle
         self.closing_tape = closing_tape
         self.state = "closed-exported"
-        # Secret key is retained only in process memory until reset; it is never exported.
+        # The final bundle is signed and stored; no further signing is needed.
+        self._wipe_secret_key()
         return self.snapshot()
 
     def export_bundle(self) -> dict[str, Any]:

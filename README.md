@@ -295,13 +295,19 @@ os-build/verify-image.sh --policy
 3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
    payload (election metadata, contests, audit log, shuffled CVRs, and tally),
    hashes it with SHA3-256, and signs those bytes with ML-DSA-87 using
-   context `republic-ballot-os-v0.1.3`.
+   context `republic-ballot-os-ml-dsa-87`. Legacy ML-DSA-65 records use
+   context `republic-ballot-os-v0.1.4`.
 4. An auditor on a separate offline machine runs:
 
 ```bash
 python -m crypto.verify_bundle precinct_bundle.json
 python -m crypto.verify_bundle /path/to/RBO_DATA
+python -m crypto.verify_bundle --require-cnsa2 precinct_bundle.json
 ```
+
+By default the verifier accepts legacy ML-DSA-65 records and prints a warning.
+Add `--require-cnsa2` when auditing post-upgrade elections to require ML-DSA-87
+and reject every legacy ML-DSA-65 record.
 
 The verifier checks, in order:
 
@@ -318,7 +324,7 @@ link, or altered signature fails verification.
 
 FIPS 204 sizes used by this implementation (ML-DSA-87, NSA CNSA 2.0 / NIST
 Category 5): public key 2592 bytes, secret key 4896 bytes, signature 4627 bytes.
-Legacy v0.1.0–v0.1.4 ML-DSA-87 bundles (1952 / 4032 / 3309 bytes) remain
+Legacy v0.1.0–v0.1.4 ML-DSA-65 bundles (1952 / 4032 / 3309 bytes) remain
 verifiable offline.
 
 Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Literal, overload
 
 from crypto import liboqs
 
@@ -46,17 +47,29 @@ def algorithm_sizes(algorithm: str = ALGORITHM) -> tuple[int, int, int]:
     return liboqs.ALGORITHM_SPECS[algorithm.encode("ascii")]
 
 
-def generate_keypair(*, algorithm: str = ALGORITHM) -> tuple[bytes, bytes]:
+@overload
+def generate_keypair(*, algorithm: str = ..., mutable: Literal[False] = ...) -> tuple[bytes, bytes]: ...
+@overload
+def generate_keypair(*, algorithm: str = ..., mutable: Literal[True]) -> tuple[bytes, bytearray]: ...
+def generate_keypair(*, algorithm: str = ALGORITHM, mutable: bool = False) -> tuple[bytes, bytes | bytearray]:
     """Return ``(public_key, secret_key)`` as raw FIPS 204 byte strings."""
     pub_len, sec_len, _ = algorithm_sizes(algorithm)
-    public_key, secret_key = liboqs.keypair(algorithm.encode("ascii"))
-    _expect_len(public_key, pub_len, "public key", algorithm)
-    _expect_len(secret_key, sec_len, "secret key", algorithm)
+    if mutable:
+        public_key, secret_key = liboqs.keypair(algorithm.encode("ascii"), mutable=True)
+    else:
+        public_key, secret_key = liboqs.keypair(algorithm.encode("ascii"))
+    try:
+        _expect_len(public_key, pub_len, "public key", algorithm)
+        _expect_len(secret_key, sec_len, "secret key", algorithm)
+    except ValueError:
+        if isinstance(secret_key, bytearray):
+            liboqs.wipe(secret_key)
+        raise
     return public_key, secret_key
 
 
 def sign_bytes(
-    secret_key: bytes,
+    secret_key: bytes | bytearray,
     message: bytes,
     *,
     deterministic: bool = False,
@@ -87,17 +100,23 @@ def verify_bytes(
     context: bytes | None = None,
 ) -> bool:
     """Return True only when ``signature`` is a valid FIPS 204 ML-DSA signature."""
-    if algorithm not in SUPPORTED_ALGORITHMS:
-        return False
-    pub_len, _, sig_len = algorithm_sizes(algorithm)
-    if len(public_key) != pub_len or len(signature) != sig_len:
-        return False
-    ctx = SIGNING_CONTEXTS[algorithm] if context is None else context
     try:
+        if not isinstance(algorithm, str) or algorithm not in SUPPORTED_ALGORITHMS:
+            return False
+        pub_len, _, sig_len = algorithm_sizes(algorithm)
+        if not all(isinstance(item, (bytes, bytearray)) for item in (public_key, message, signature)):
+            return False
+        if len(public_key) != pub_len or len(signature) != sig_len:
+            return False
+        ctx = SIGNING_CONTEXTS[algorithm] if context is None else context
+        if not isinstance(ctx, (bytes, bytearray)) or len(ctx) > 255:
+            return False
         return bool(
             liboqs.verify(public_key, message, signature, ctx, algorithm.encode("ascii"))
         )
-    except Exception:
+    except liboqs.LiboqsError:
+        raise
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
