@@ -6,6 +6,7 @@ If no SANE scanner is attached, scanning fails closed with a hardware error.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,25 @@ def _reject_option_like(value: str, label: str) -> str:
     if not value or value.startswith("-"):
         raise ScannerError(f"refusing unsafe {label}")
     return value
+
+
+
+# `scanimage -L` prints: device `NAME' is a DESCRIPTION
+# Only the text between the opening backtick and the closing single quote is
+# the device name. Splitting on the backtick alone kept the closing quote and
+# the description (for example "airscan:e0:IPP-USB-60000' is a eSCL ..."),
+# which scanimage then rejected with "Invalid argument".
+_DEVICE_LINE = re.compile(r"^device\s+`([^'`]+)['`](?:\s|$)")
+
+
+def parse_scanimage_list(output: str) -> list[str]:
+    """Return the device names from ``scanimage -L`` output."""
+    devices: list[str] = []
+    for line in output.splitlines():
+        match = _DEVICE_LINE.match(line.strip())
+        if match:
+            devices.append(match.group(1))
+    return devices
 
 
 class SaneScanner:
@@ -51,11 +71,7 @@ class SaneScanner:
             )
         except subprocess.TimeoutExpired as exc:
             raise ScannerError("scanimage -L timed out") from exc
-        devices = []
-        for line in result.stdout.splitlines():
-            if line.startswith("device `"):
-                devices.append(line.split("`", 2)[1])
-        return devices
+        return parse_scanimage_list(result.stdout)
 
     def scan(self, output_path: str | Path, *, source: str | None = None) -> dict[str, Any]:
         if not self.available():

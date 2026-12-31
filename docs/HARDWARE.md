@@ -20,7 +20,7 @@ the network unplugged.
    localhost IPP-USB endpoints automatically.
 4. Open the precinct. If no SANE scanner is present, scanning fails closed
    and no Cast Vote Record is stored.
-5. Print the opening zero tape. Witnesses compare the ML-DSA-65 fingerprint
+5. Print the opening zero tape. Witnesses compare the ML-DSA-87 fingerprint
    on the tape with the kiosk status strip.
 
 No printer or scanner setup wizard is required. The kiosk stays tap-only.

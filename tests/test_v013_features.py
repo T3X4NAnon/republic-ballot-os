@@ -1,5 +1,5 @@
 """Tests for Republic Ballot OS v0.1.3 features:
-- Single 32 GB USB RBO_DATA auto-provisioning (device safety, single-stick-only rejection, idempotency)
+- Single USB RBO_DATA auto-provisioning (device safety, single-stick-only rejection, idempotency)
 - Persistent RBO_DATA guard for real elections
 - Boot-time OS SquashFS SHA-256 & SHA3-256 self-verification (pass/fail)
 - Opening Zero Tape OS hash printout and closing bundle metadata
