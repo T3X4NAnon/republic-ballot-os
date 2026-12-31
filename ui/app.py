@@ -27,7 +27,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
-KIOSK_VERSION = "0.1.4"
+KIOSK_VERSION = "0.1.5"
 
 app = FastAPI(
     title="Republic Ballot OS Kiosk",

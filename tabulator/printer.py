@@ -21,7 +21,7 @@ def format_fingerprint(fingerprint: str) -> str:
 def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_head: str, *, os_verification: dict[str, Any] | None = None) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.4",
+        "REPUBLIC BALLOT OS  v0.1.5",
         "PRECINCT OPENING ZERO TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -75,7 +75,7 @@ def closing_tally_tape(
 ) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.4",
+        "REPUBLIC BALLOT OS  v0.1.5",
         "PRECINCT CLOSING TALLY TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",

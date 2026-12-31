@@ -7,7 +7,7 @@ injection surface. Operators never have to format `ext4` by hand.
 
 ## Single USB stick only (16 GB minimum)
 
-1. Flash `republic-ballot-os-0.1.4-amd64.iso` to a USB drive of at least 16 GB (32 GB optional).
+1. Flash `republic-ballot-os-0.1.5-amd64.iso` to a USB drive of at least 16 GB (32 GB optional).
 2. Boot the precinct PC from that USB drive.
 3. On first boot, `rbo-data-mount.service` (`/usr/local/sbin/mount-rbo-data.sh`
    and `tabulator/rbo_provision.py`) identifies the exact physical USB drive
