@@ -14,13 +14,26 @@ from pathlib import Path
 from typing import Any
 
 from crypto.audit_log import canonical_json, sha3_256_hex, verify_chain
+from crypto.liboqs import LiboqsError
 from crypto.cvr import verify_exported_cvrs
-from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify_bytes
+from crypto.pq_sign import (
+    ALGORITHM,
+    LEGACY_ALGORITHM,
+    SUPPORTED_ALGORITHMS,
+    decode_hex,
+    public_key_fingerprint,
+    verify_bytes,
+)
 
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 STATE_FORMAT = "republic-ballot-os-running-state"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
-BUNDLE_VERSION = "0.1.3"
+BUNDLE_VERSION = "0.1.5"
+LEGACY_WARNING = (
+    "WARNING: legacy ML-DSA-65 record accepted for backward compatibility; "
+    "this record does not meet CNSA 2.0, which requires ML-DSA-87. "
+    "Use --require-cnsa2 to reject legacy records."
+)
 
 
 class RecordLoadError(ValueError):
@@ -109,19 +122,19 @@ def combine_tallies(tallies: list[dict[str, Any]]) -> dict[str, Any]:
     return combined
 
 
-def verify_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
+def verify_bundle(bundle: dict[str, Any], *, allow_legacy: bool = True) -> dict[str, Any]:
     """Return a structured verification report. ``ok`` is True only if every check passes."""
-    return _verify_signed_object(bundle, expected_format=BUNDLE_FORMAT, require_audit=True)
+    return _verify_signed_object(bundle, expected_format=BUNDLE_FORMAT, require_audit=True, allow_legacy=allow_legacy)
 
 
-def verify_state(state: dict[str, Any]) -> dict[str, Any]:
-    """Verify one ML-DSA-65-signed, shuffled per-ballot running snapshot."""
-    return _verify_signed_object(state, expected_format=STATE_FORMAT, require_audit=False)
+def verify_state(state: dict[str, Any], *, allow_legacy: bool = True) -> dict[str, Any]:
+    """Verify one ML-DSA-87-signed (or legacy ML-DSA-65), shuffled per-ballot running snapshot."""
+    return _verify_signed_object(state, expected_format=STATE_FORMAT, require_audit=False, allow_legacy=allow_legacy)
 
 
-def verify_checkpoint(checkpoint: dict[str, Any]) -> dict[str, Any]:
-    """Verify one ML-DSA-65-signed, shuffled legacy batch checkpoint."""
-    return _verify_signed_object(checkpoint, expected_format=BATCH_FORMAT, require_audit=False)
+def verify_checkpoint(checkpoint: dict[str, Any], *, allow_legacy: bool = True) -> dict[str, Any]:
+    """Verify one ML-DSA-87-signed (or legacy ML-DSA-65), shuffled legacy batch checkpoint."""
+    return _verify_signed_object(checkpoint, expected_format=BATCH_FORMAT, require_audit=False, allow_legacy=allow_legacy)
 
 
 def load_json_document(path: Path) -> dict[str, Any]:
@@ -141,7 +154,7 @@ def load_json_document(path: Path) -> dict[str, Any]:
     return document
 
 
-def verify_bundle_file(path: Path) -> dict[str, Any]:
+def verify_bundle_file(path: Path, *, allow_legacy: bool = True) -> dict[str, Any]:
     try:
         document = load_json_document(path)
     except RecordLoadError as exc:
@@ -149,22 +162,22 @@ def verify_bundle_file(path: Path) -> dict[str, Any]:
             "ok": False,
             "checks": [{"name": "json", "ok": False, "detail": str(exc)}],
         }
-    return verify_signed_document(document)
+    return verify_signed_document(document, allow_legacy=allow_legacy)
 
 
-def verify_signed_document(document: dict[str, Any]) -> dict[str, Any]:
+def verify_signed_document(document: dict[str, Any], *, allow_legacy: bool = True) -> dict[str, Any]:
     fmt = document.get("format")
     if fmt == STATE_FORMAT:
-        return verify_state(document)
+        return verify_state(document, allow_legacy=allow_legacy)
     if fmt == BATCH_FORMAT:
-        return verify_checkpoint(document)
-    return verify_bundle(document)
+        return verify_checkpoint(document, allow_legacy=allow_legacy)
+    return verify_bundle(document, allow_legacy=allow_legacy)
 
 
-def verify_path(path: Path) -> dict[str, Any]:
+def verify_path(path: Path, *, allow_legacy: bool = True) -> dict[str, Any]:
     """Verify a bundle file or a single-/multi-part recovery directory."""
     if path.is_file():
-        report = verify_bundle_file(path)
+        report = verify_bundle_file(path, allow_legacy=allow_legacy)
         report["mode"] = "bundle"
         fingerprint = _fingerprint_from_file(path)
         tally = _tally_from_signed_file(path) if report["ok"] else None
@@ -186,7 +199,7 @@ def verify_path(path: Path) -> dict[str, Any]:
         report["combined_tally"] = report["parts"][0]["tally"]
         return report
     if path.is_dir():
-        return verify_recovery_directory(path)
+        return verify_recovery_directory(path, allow_legacy=allow_legacy)
     return {
         "ok": False,
         "mode": "missing",
@@ -196,7 +209,7 @@ def verify_path(path: Path) -> dict[str, Any]:
     }
 
 
-def verify_recovery_directory(root: Path) -> dict[str, Any]:
+def verify_recovery_directory(root: Path, *, allow_legacy: bool = True) -> dict[str, Any]:
     """Verify every session part under ``root`` and combine verified totals."""
     parts = discover_parts(root)
     checks: list[dict[str, Any]] = []
@@ -215,7 +228,7 @@ def verify_recovery_directory(root: Path) -> dict[str, Any]:
 
     checks.append({"name": "parts", "ok": True, "detail": f"{len(parts)} session part(s)"})
     for part in parts:
-        part_report = verify_part(part)
+        part_report = verify_part(part, allow_legacy=allow_legacy)
         part_reports.append(part_report)
         checks.append(
             {
@@ -228,16 +241,20 @@ def verify_recovery_directory(root: Path) -> dict[str, Any]:
             verified_tallies.append(part_report["tally"])
 
     combined = combine_tallies(verified_tallies) if verified_tallies else None
-    return {
+    result: dict[str, Any] = {
         "ok": all(check["ok"] for check in checks) and bool(checks),
         "mode": "recovery",
         "checks": checks,
         "parts": part_reports,
         "combined_tally": combined,
+        "legacy_algorithm": any(part.get("legacy_algorithm", False) for part in part_reports),
     }
+    if any(part.get("warnings") for part in part_reports):
+        result["warnings"] = [LEGACY_WARNING]
+    return result
 
 
-def inspect_prior_parts(root: Path, *, exclude: Path | None = None) -> dict[str, Any]:
+def inspect_prior_parts(root: Path, *, exclude: Path | None = None, allow_legacy: bool = True) -> dict[str, Any]:
     """Read-only count of verified ballots in prior ``part_XX`` directories.
 
     Prior parts are never modified. The returned count includes only parts
@@ -258,7 +275,7 @@ def inspect_prior_parts(root: Path, *, exclude: Path | None = None) -> dict[str,
         if exclude_resolved is not None and part.resolve() == exclude_resolved:
             continue
         inspected += 1
-        report = verify_part(part)
+        report = verify_part(part, allow_legacy=allow_legacy)
         if report["ok"] and isinstance(report.get("tally"), dict):
             recovered += int(report["tally"].get("ballots_cast", 0))
         else:
@@ -285,7 +302,7 @@ def discover_parts(root: Path) -> list[Path]:
     return nested
 
 
-def verify_part(part: Path) -> dict[str, Any]:
+def verify_part(part: Path, *, allow_legacy: bool = True) -> dict[str, Any]:
     """Verify one boot's closing bundle, running snapshot, or legacy batches."""
     bundle_path = _first_existing(part, ("bundle.json", "precinct_bundle.json"))
     state_path = part / "state.json"
@@ -307,7 +324,7 @@ def verify_part(part: Path) -> dict[str, Any]:
         }
 
     if bundle_path is not None:
-        loaded = _load_and_verify(bundle_path, verify_bundle)
+        loaded = _load_and_verify(bundle_path, verify_bundle, allow_legacy=allow_legacy)
         checks.append(loaded["check"])
         document = loaded.get("document")
         if isinstance(document, dict):
@@ -319,10 +336,10 @@ def verify_part(part: Path) -> dict[str, Any]:
                 contests = (document.get("payload") or {}).get("contests") or contests
         if batch_paths and bundle_path.name == "precinct_bundle.json":
             contests = _verify_legacy_batches(
-                batch_paths, checks, fingerprints, batch_cvrs, contests
+                batch_paths, checks, fingerprints, batch_cvrs, contests, allow_legacy=allow_legacy,
             )
     elif state_path.exists():
-        loaded = _load_and_verify(state_path, verify_state)
+        loaded = _load_and_verify(state_path, verify_state, allow_legacy=allow_legacy)
         checks.append(loaded["check"])
         document = loaded.get("document")
         if isinstance(document, dict):
@@ -335,7 +352,7 @@ def verify_part(part: Path) -> dict[str, Any]:
                 contests = payload.get("contests") or contests
     else:
         contests = _verify_legacy_batches(
-            batch_paths, checks, fingerprints, batch_cvrs, contests
+            batch_paths, checks, fingerprints, batch_cvrs, contests, allow_legacy=allow_legacy,
         )
         if batch_cvrs and contests:
             tally = tally_from_cvrs(batch_cvrs, contests)
@@ -360,7 +377,7 @@ def verify_part(part: Path) -> dict[str, Any]:
     ok = all(check["ok"] for check in checks) and bool(checks)
     fingerprint = next(iter(fingerprints)) if len(fingerprints) == 1 else None
     ballots = tally.get("ballots_cast") if isinstance(tally, dict) else 0
-    return {
+    part_result: dict[str, Any] = {
         "id": part.name,
         "ok": ok,
         "detail": (
@@ -372,6 +389,11 @@ def verify_part(part: Path) -> dict[str, Any]:
         "tally": tally if ok else None,
         "checks": checks,
     }
+    legacy_checks = [check for check in checks if check.get("legacy_algorithm")]
+    part_result["legacy_algorithm"] = bool(legacy_checks)
+    if any(check["ok"] for check in legacy_checks):
+        part_result["warnings"] = [LEGACY_WARNING]
+    return part_result
 
 
 def _verify_legacy_batches(
@@ -380,9 +402,11 @@ def _verify_legacy_batches(
     fingerprints: set[str],
     batch_cvrs: list[dict[str, Any]],
     contests: list[dict[str, Any]],
+    *,
+    allow_legacy: bool = True,
 ) -> list[dict[str, Any]]:
     for batch_path in batch_paths:
-        loaded = _load_and_verify(batch_path, verify_checkpoint)
+        loaded = _load_and_verify(batch_path, verify_checkpoint, allow_legacy=allow_legacy)
         checks.append(loaded["check"])
         document = loaded.get("document")
         if not isinstance(document, dict):
@@ -398,7 +422,7 @@ def _verify_legacy_batches(
     return contests
 
 
-def _load_and_verify(path: Path, verifier) -> dict[str, Any]:
+def _load_and_verify(path: Path, verifier, *, allow_legacy: bool = True) -> dict[str, Any]:
     try:
         document = load_json_document(path)
     except RecordLoadError as exc:
@@ -407,16 +431,17 @@ def _load_and_verify(path: Path, verifier) -> dict[str, Any]:
             "document": None,
             "check": {"name": path.name, "ok": False, "detail": str(exc)},
         }
-    report = verifier(document)
-    return {
+    report = verifier(document, allow_legacy=allow_legacy)
+    check: dict[str, Any] = {
+        "name": path.name,
         "ok": report["ok"],
-        "document": document,
-        "check": {
-            "name": path.name,
-            "ok": report["ok"],
-            "detail": "record valid" if report["ok"] else _first_failure(report),
-        },
+        "detail": "record valid" if report["ok"] else _first_failure(report),
     }
+    if report.get("legacy_algorithm"):
+        check["legacy_algorithm"] = True
+    if report["ok"] and report.get("warnings"):
+        check["detail"] = "record valid; " + " ".join(report["warnings"])
+    return {"ok": report["ok"], "document": document, "check": check}
 
 
 def _json_records(part: Path, pattern: str) -> list[Path]:
@@ -448,6 +473,7 @@ def _verify_signed_object(
     *,
     expected_format: str,
     require_audit: bool,
+    allow_legacy: bool = True,
 ) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
 
@@ -459,15 +485,25 @@ def _verify_signed_object(
         return _report(checks)
     add("format", True, expected_format)
 
-    if document.get("algorithm") != ALGORITHM:
-        add("algorithm", False, f"expected {ALGORITHM}, got {document.get('algorithm')!r}")
+    declared_alg = document.get("algorithm")
+    if declared_alg == ALGORITHM:
+        add("algorithm", True, f"{ALGORITHM} (CNSA 2.0 / NIST FIPS 204 Level 5)")
+    elif declared_alg == LEGACY_ALGORITHM:
+        if allow_legacy is True:
+            add("algorithm", True, LEGACY_WARNING)
+        else:
+            add("algorithm", False, f"legacy {LEGACY_ALGORITHM} rejected: CNSA 2.0 requires {ALGORITHM}")
     else:
-        add("algorithm", True, ALGORITHM)
+        add(
+            "algorithm",
+            False,
+            f"expected {ALGORITHM} (or legacy {LEGACY_ALGORITHM}), got {declared_alg!r}",
+        )
 
     payload = document.get("payload")
     if not isinstance(payload, dict):
         add("payload", False, "missing payload object")
-        return _report(checks)
+        return _report(checks, algorithm=declared_alg)
 
     payload_bytes = canonical_json(payload)
     payload_hash = sha3_256_hex(payload_bytes)
@@ -478,24 +514,39 @@ def _verify_signed_object(
         payload_hash if declared_hash == payload_hash else "payload hash mismatch",
     )
 
-    try:
-        public_key = decode_hex(document["public_key_hex"])
-        signature = decode_hex(document["signature_hex"])
-        signature_ok = verify_bytes(public_key, payload_bytes, signature)
-        fingerprint = public_key_fingerprint(public_key)
-        declared_fp = document.get("public_key_fingerprint")
+    if declared_alg == LEGACY_ALGORITHM and allow_legacy is not True:
+        add("ml_dsa_signature", False, f"legacy {LEGACY_ALGORITHM} rejected: CNSA 2.0 requires {ALGORITHM}")
+    elif declared_alg not in SUPPORTED_ALGORITHMS:
         add(
-            "ml_dsa_65_signature",
-            signature_ok,
-            "signature valid" if signature_ok else "signature invalid or tampered",
+            "ml_dsa_signature",
+            False,
+            f"unsupported or rejected signature algorithm: {declared_alg!r}",
         )
-        add(
-            "public_key_fingerprint",
-            declared_fp == fingerprint,
-            fingerprint if declared_fp == fingerprint else "fingerprint mismatch",
-        )
-    except Exception as exc:
-        add("ml_dsa_65_signature", False, f"could not verify signature: {exc}")
+    else:
+        try:
+            public_key = decode_hex(document["public_key_hex"])
+            signature = decode_hex(document["signature_hex"])
+            signature_ok = verify_bytes(
+                public_key, payload_bytes, signature, algorithm=declared_alg
+            )
+            fingerprint = public_key_fingerprint(public_key, algorithm=declared_alg)
+            declared_fp = document.get("public_key_fingerprint")
+            add(
+                "ml_dsa_signature",
+                signature_ok,
+                f"{declared_alg} signature valid"
+                if signature_ok
+                else f"{declared_alg} signature invalid or tampered",
+            )
+            add(
+                "public_key_fingerprint",
+                declared_fp == fingerprint,
+                fingerprint if declared_fp == fingerprint else "fingerprint mismatch",
+            )
+        except LiboqsError:
+            raise
+        except Exception as exc:
+            add("ml_dsa_signature", False, f"could not verify signature: {exc}")
 
     if require_audit:
         audit_ok, audit_detail = verify_chain("audit", payload.get("audit_log", []))
@@ -515,13 +566,14 @@ def _verify_signed_object(
         "tally matches CVRs" if tally_ok else "declared tally does not match CVR recomputation",
     )
 
-    return _report(checks)
+    return _report(checks, algorithm=declared_alg)
 
 
 def _check_audit_events(records: list[dict[str, Any]], add) -> None:
     allowed = {
         "precinct_open",
         "zero_tape_printed",
+        "tape_reprint",
         "hardware_error",
         "storage_error",
         "batch_checkpoint_written",
@@ -542,12 +594,44 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         else f"audit log contains per-ballot events: {unexpected}",
     )
 
+    blocked_ids: set[str] = set()
+    orphaned_dismissals: list[str] = []
+    for record in records:
+        ev = record.get("event")
+        payload = record.get("payload") or {}
+        if ev == "unauthorized_usb_blocked":
+            usb_hash = str(payload.get("usb_audit_hash") or "").strip()
+            rec_hash = str(record.get("hash") or "").strip()
+            if usb_hash:
+                blocked_ids.add(usb_hash)
+            if rec_hash:
+                blocked_ids.add(rec_hash)
+        elif ev == "unauthorized_usb_alert_dismissed":
+            event_id = str(payload.get("event_id") or "").strip()
+            if not event_id or event_id not in blocked_ids:
+                orphaned_dismissals.append(event_id or "<missing>")
+    add(
+        "usb_dismissal_matches_block",
+        not orphaned_dismissals,
+        "every USB alert dismissal references a preceding blocked USB insertion"
+        if not orphaned_dismissals
+        else f"orphaned USB alert dismissal(s) without matching preceding block: {orphaned_dismissals}",
+    )
 
-def _report(checks: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
+
+def _report(
+    checks: list[dict[str, Any]], *, algorithm: Any = None
+) -> dict[str, Any]:
+    report: dict[str, Any] = {
         "ok": all(check["ok"] for check in checks) and bool(checks),
         "checks": checks,
     }
+    if algorithm is not None:
+        report["algorithm"] = algorithm
+        report["legacy_algorithm"] = algorithm == LEGACY_ALGORITHM
+        if algorithm == LEGACY_ALGORITHM and report["ok"]:
+            report["warnings"] = [LEGACY_WARNING]
+    return report
 
 
 def _first_failure(report: dict[str, Any]) -> str:
@@ -581,9 +665,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to an exported precinct bundle JSON, a running state.json, or a recovery directory",
     )
     parser.add_argument("--json", action="store_true", help="Print the full verification report as JSON")
+    parser.add_argument(
+        "--require-cnsa2",
+        action="store_true",
+        help="Require ML-DSA-87 (CNSA 2.0) and reject legacy ML-DSA-65 records",
+    )
     args = parser.parse_args(argv)
 
-    report = verify_path(args.bundle)
+    try:
+        report = verify_path(args.bundle, allow_legacy=not args.require_cnsa2)
+    except LiboqsError as exc:
+        print(f"Republic Ballot OS verification: ERROR: {exc}", file=sys.stderr)
+        return 2
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -609,6 +702,9 @@ def main(argv: list[str] | None = None) -> int:
                 for candidate_id, count in bucket.get("candidates", {}).items():
                     name = bucket.get("candidate_names", {}).get(candidate_id, candidate_id)
                     print(f"    {name}: {count}")
+    if not args.json:
+        for warning in report.get("warnings", []):
+            print(warning)
     return 0 if report["ok"] else 1
 
 

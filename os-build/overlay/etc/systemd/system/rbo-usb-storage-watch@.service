@@ -5,4 +5,12 @@ DefaultDependencies=yes
 
 [Service]
 Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=-/run/republic-ballot-os -/mnt/rbo-data
 ExecStart=/usr/local/sbin/rbo-usb-storage-watch.sh %i

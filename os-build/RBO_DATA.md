@@ -1,13 +1,13 @@
 # Election Day Persistent Storage (`RBO_DATA`)
 
-Starting in **v0.1.3**, Republic Ballot OS uses **one single 32 GB USB stick
-only**. The read-only OS and the `RBO_DATA` partition live on that same
+Republic Ballot OS uses **one single USB stick only** (since v0.1.3).
+Starting in **v0.1.4**, the minimum stick size is **16 GB**; 32 GB is optional/recommended. The read-only OS and the `RBO_DATA` partition live on that same
 physical stick, so there is no second USB stick that could become an
 injection surface. Operators never have to format `ext4` by hand.
 
-## Single 32 GB USB stick only
+## Single USB stick only (16 GB minimum)
 
-1. Flash `republic-ballot-os-0.1.3-amd64.iso` to a 32 GB USB drive.
+1. Flash `republic-ballot-os-0.1.5-amd64.iso` to a USB drive of at least 16 GB (32 GB optional).
 2. Boot the precinct PC from that USB drive.
 3. On first boot, `rbo-data-mount.service` (`/usr/local/sbin/mount-rbo-data.sh`
    and `tabulator/rbo_provision.py`) identifies the exact physical USB drive
@@ -32,7 +32,7 @@ never mounted. The mount helper has no label-based fallback lookup.
 
 The live root is read-only SquashFS loaded into RAM (`boot=live toram`);
 runtime writes that are not durably saved disappear at power-off. The
-ML-DSA-65 secret key stays in RAM and is never written to disk.
+ML-DSA-87 secret key stays in RAM and is never written to disk.
 
 ## Persistent storage guard
 
@@ -47,7 +47,7 @@ ML-DSA-65 secret key stays in RAM and is never written to disk.
 
 1. The kiosk service sets `RBO_DATA_DIR=/mnt/rbo-data`. On every accepted
    ballot the kiosk freshly shuffles all CVRs in the current part, signs the
-   running snapshot with that part's ephemeral ML-DSA-65 key, and atomically
+   running snapshot with that part's ephemeral ML-DSA-87 key, and atomically
    writes `part_XX/state.json`. The ballot is accepted in RAM and in the UI
    only after that durable write succeeds.
 2. If power drops mid-day, every already-accepted ballot remains in the last
@@ -110,3 +110,19 @@ files, requires `blkid`, accepts only an `ext4` filesystem labeled
 `RBO_DATA`, and mounts with `-t ext4` and `rw,nosuid,nodev,noexec`. The OS
 boot partition is never remounted writable. See
 [docs/USB_STORAGE.md](../docs/USB_STORAGE.md).
+
+## Early Voting Daily-Stick Protocol
+
+For early voting, each voting day uses its own fresh Republic Ballot OS USB
+stick (16 GB minimum; 32 GB optional/recommended).
+
+1. **Before the day:** prepare one fresh stick per early-voting day and label
+   it with the voting site and the date.
+2. **Each morning:** boot that day's stick and print a fresh witnessed zero
+   tape before polls open.
+3. **At close of polls each evening:** print the signed daily tape, shut down,
+   pull that day's stick, and seal it in a tamper-evident bag together with
+   that day's paper ballot box.
+
+Each day's stick and that day's paper ballot box then travel and are stored
+together, giving a 1-to-1 daily physical and cryptographic audit trail.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from PIL import Image
 from crypto.audit_log import AuditLog, canonical_json, sha3_256_hex, utc_now
 from crypto.cvr import make_exported_cvr, prepare_exported_cvrs
 from crypto.durable import unlink_fsync, write_fsync
+from crypto import liboqs
 from crypto.pq_sign import (
     ALGORITHM,
     encode_hex,
@@ -86,15 +88,30 @@ class PrecinctSession:
         self.os_verification_path = Path(os_verification_path) if os_verification_path is not None else None
         self.reset()
 
+    def _wipe_secret_key(self) -> None:
+        finalizer = getattr(self, "_key_finalizer", None)
+        key = getattr(self, "secret_key", None)
+        try:
+            if isinstance(key, bytearray):
+                liboqs.wipe(key)
+        finally:
+            if finalizer is not None:
+                finalizer.detach()
+                self._key_finalizer = None
+            self.secret_key = None
+
     def reset(self) -> None:
+        self._wipe_secret_key()
         self.state = "closed"
         self.public_key: bytes | None = None
-        self.secret_key: bytes | None = None
+        self.secret_key: bytearray | None = None
         self.audit = AuditLog()
         self.cvr_bodies: list[dict[str, Any]] = []
         self.ballots: list[dict[str, Any]] = []
         self.zero_tape = ""
         self.closing_tape = ""
+        self.zero_tape_print: dict[str, Any] | None = None
+        self.closing_tape_print: dict[str, Any] | None = None
         self.bundle: dict[str, Any] | None = None
         self.opened_at: str | None = None
         self.closed_at: str | None = None
@@ -112,10 +129,11 @@ class PrecinctSession:
         if self.require_data and self.data_root is None:
             raise StorageError(
                 "RBO_DATA persistent storage is required before opening polls. "
-                "Boot from the single 32 GB Republic Ballot OS USB drive that also holds RBO_DATA."
+                "Boot from the single Republic Ballot OS USB drive that also holds RBO_DATA."
             )
         self.reset()
-        self.public_key, self.secret_key = generate_keypair()
+        self.public_key, self.secret_key = generate_keypair(mutable=True)
+        self._key_finalizer = weakref.finalize(self, liboqs.wipe, self.secret_key)
         self.opened_at = utc_now()
         self.state = "open"
         fingerprint = public_key_fingerprint(self.public_key)
@@ -129,10 +147,19 @@ class PrecinctSession:
             },
         )
         self.zero_tape = opening_zero_tape(self.spec, fingerprint, self.audit.head, os_verification=os_ver)
-        emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
+        receipt = emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
+        self.zero_tape_print = {
+            "printed": bool(receipt.get("printed")),
+            "detail": str(receipt.get("detail") or ""),
+            "destination": receipt.get("destination"),
+        }
         self.audit.record(
             "zero_tape_printed",
-            {"public_key_fingerprint": fingerprint},
+            {
+                "public_key_fingerprint": fingerprint,
+                "printed": self.zero_tape_print["printed"],
+                "detail": self.zero_tape_print["detail"],
+            },
         )
         if self.data_root is not None:
             self.part_dir = next_part_dir(self.data_root)
@@ -261,7 +288,12 @@ class PrecinctSession:
         bundle_text = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
         try:
             write_fsync(self.work_dir / "precinct_bundle.json", bundle_text)
-            emit_receipt(closing_tape, self.work_dir / "closing_tape.txt")
+            closing_receipt = emit_receipt(closing_tape, self.work_dir / "closing_tape.txt")
+            self.closing_tape_print = {
+                "printed": bool(closing_receipt.get("printed")),
+                "detail": str(closing_receipt.get("detail") or ""),
+                "destination": closing_receipt.get("destination"),
+            }
             if self.part_dir is not None:
                 write_fsync(self.part_dir / "bundle.json", bundle_text)
                 write_fsync(self.part_dir / "closing_tape.txt", closing_tape)
@@ -277,7 +309,8 @@ class PrecinctSession:
         self.bundle = bundle
         self.closing_tape = closing_tape
         self.state = "closed-exported"
-        # Secret key is retained only in process memory until reset; it is never exported.
+        # The final bundle is signed and stored; no further signing is needed.
+        self._wipe_secret_key()
         return self.snapshot()
 
     def export_bundle(self) -> dict[str, Any]:
@@ -300,10 +333,38 @@ class PrecinctSession:
         event = str(record.get("event") or "")
         if event not in {"unauthorized_usb_blocked", "unauthorized_usb_alert_dismissed"}:
             return None
+        usb_hash = record.get("hash")
+        if usb_hash:
+            for existing in self.audit.records:
+                if (existing.get("payload") or {}).get("usb_audit_hash") == usb_hash:
+                    return None
         payload = dict(record.get("payload") or {})
-        payload["usb_audit_hash"] = record.get("hash")
+        payload["usb_audit_hash"] = usb_hash
         payload["usb_audit_recorded_at"] = record.get("recorded_at")
         return self.audit.record(event, payload)
+
+    def reprint_tape(self, which: str = "zero") -> dict[str, Any]:
+        """Send the opening zero tape or closing tape to the printer again."""
+        if which == "closing":
+            text = self.closing_tape
+            name = "closing_tape.txt"
+        else:
+            text = self.zero_tape
+            name = "zero_tape.txt"
+        if not text:
+            raise SessionError("no tape is available to reprint yet")
+        receipt = emit_receipt(text, self.work_dir / name)
+        result = {
+            "printed": bool(receipt.get("printed")),
+            "detail": str(receipt.get("detail") or ""),
+            "destination": receipt.get("destination"),
+        }
+        if which == "closing":
+            self.closing_tape_print = result
+        else:
+            self.zero_tape_print = result
+        self.audit.record("tape_reprint", {"tape": which, **result})
+        return result
 
     def snapshot(self) -> dict[str, Any]:
         fingerprint = public_key_fingerprint(self.public_key) if self.public_key else None
@@ -322,6 +383,8 @@ class PrecinctSession:
             "tally": self.tally(),
             "zero_tape": self.zero_tape,
             "closing_tape": self.closing_tape,
+            "zero_tape_print": self.zero_tape_print,
+            "closing_tape_print": self.closing_tape_print,
             "scanner_mode": detect_scanner_mode(),
             "has_bundle": self.bundle is not None,
             "data_dir": str(self.data_root) if self.data_root else None,

@@ -16,12 +16,14 @@ import json
 import os
 import re
 import subprocess
+import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from crypto.audit_log import AuditLog, utc_now, verify_chain
-from crypto.durable import write_fsync
+from crypto.durable import _fsync_directory
 from tabulator.data_dir import resolve_data_dir
 from tabulator.os_verify import is_live_booted_iso
 from tabulator import rbo_provision
@@ -61,6 +63,52 @@ ALERT_INSTRUCTION = (
 ALERT_ACK_LABEL = "I removed the USB drive and told the presiding judge"
 _KERNEL_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
 _USB_CLASS = re.compile(r":([0-9A-Fa-f]{2})")
+_PART_P_STYLE = re.compile(r"^((?:nvme\d+n\d+|mmcblk\d+|loop\d+|nbd\d+|md\d+))p\d+$")
+_PART_LETTER_STYLE = re.compile(r"^((?:sd|vd|xvd|hd)[a-z]+)\d+$")
+
+_BOOT_DISK_CACHE_TTL = 30.0
+_boot_disk_cache_key: tuple[str, bool] | None = None
+_boot_disk_cache_at: float = 0.0
+_boot_disk_cache_val: set[str] = set()
+
+
+def _test_env_allowed() -> bool:
+    return (
+        os.environ.get("RBO_ALLOW_TEST_ENV", "").strip() == "1"
+        or "PYTEST_CURRENT_TEST" in os.environ
+    )
+
+
+def _ensure_dir_0700(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+
+
+def _write_fsync_0600(path: Path, text: str, *, encoding: str = "utf-8") -> Path:
+    """Atomically write ``text`` to ``path`` with 0o600 permissions and fsync."""
+    target = Path(path)
+    _ensure_dir_0700(target.parent)
+    tmp_name = f".{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    tmp = target.with_name(tmp_name)
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+        _fsync_directory(target.parent)
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return target
 
 
 def guard_enabled() -> bool:
@@ -104,23 +152,43 @@ def _sysfs_root() -> Path:
     return Path(override) if override else Path("/sys")
 
 
+def _canonical_path(value: str) -> str:
+    text = _as_str(value)
+    if not text:
+        return ""
+    try:
+        if os.path.exists(text) or os.path.islink(text):
+            return os.path.realpath(text)
+    except OSError:
+        pass
+    return text
+
+
 def parent_disk_name(kernel_name: str, sysfs_root: Path | None = None) -> str:
     """Return the whole-disk kernel name for a disk or partition."""
     name = Path(kernel_name).name
+    if not name:
+        return ""
     root = sysfs_root or _sysfs_root()
     block = root / "block" / name
     if block.exists():
         return name
     partition = root / "class" / "block" / name
-    parent = partition / ".."
-    try:
-        resolved = parent.resolve()
-        if (resolved / "queue").exists() or (root / "block" / resolved.name).exists():
-            return resolved.name
-    except OSError:
-        pass
-    stripped = re.sub(r"p?\d+$", "", name)
-    return stripped or name
+    if partition.exists():
+        parent = partition / ".."
+        try:
+            resolved = parent.resolve()
+            if (resolved / "queue").exists() or (root / "block" / resolved.name).exists():
+                return resolved.name
+        except OSError:
+            pass
+    match = _PART_P_STYLE.match(name)
+    if match:
+        return match.group(1)
+    match = _PART_LETTER_STYLE.match(name)
+    if match:
+        return match.group(1)
+    return name
 
 
 def _usb_device_dir(block_dir: Path) -> Path | None:
@@ -152,11 +220,13 @@ def device_from_sysfs(kernel_name: str, sysfs_root: Path | None = None) -> dict[
     serial = _read_text(usb_dir / "serial") if usb_dir else ""
     manufacturer = _read_text(usb_dir / "manufacturer") if usb_dir else ""
     product_name = _read_text(usb_dir / "product") if usb_dir else ""
+    busnum = _read_text(usb_dir / "busnum") if usb_dir else ""
+    devnum = _read_text(usb_dir / "devnum") if usb_dir else ""
     devpath = ""
     try:
         target = class_dir if class_dir.exists() else block_dir
         if target.exists():
-            devpath = str(target.resolve())
+            devpath = os.path.realpath(str(target))
     except OSError:
         devpath = ""
     interfaces = ""
@@ -171,7 +241,8 @@ def device_from_sysfs(kernel_name: str, sysfs_root: Path | None = None) -> dict[
         device_class = _read_text(usb_dir / "bDeviceClass")
         if device_class and device_class not in {"00", "0"}:
             interfaces = f":{device_class.zfill(2)}0000:" + interfaces
-    bus = "usb" if usb_dir or "/usb" in devpath.replace("\\", "/") else ""
+    norm_devpath = devpath.replace("\\", "/")
+    bus = "usb" if (usb_dir or "/usb" in norm_devpath or "-usb-" in norm_devpath) else ""
     if not bus and removable == "1":
         bus = "usb"
     return {
@@ -191,6 +262,8 @@ def device_from_sysfs(kernel_name: str, sysfs_root: Path | None = None) -> dict[
         "id_usb_interfaces": interfaces,
         "devpath": devpath,
         "id_path": devpath,
+        "busnum": busnum,
+        "devnum": devnum,
         "removable": removable,
     }
 
@@ -209,29 +282,59 @@ def _findmnt_source(mountpoint: str) -> str:
     return source if proc.returncode == 0 and source.startswith("/dev/") else ""
 
 
-def authorized_boot_disks() -> set[str]:
-    """Return disk paths that belong to the Republic Ballot OS boot USB stick."""
+def _add_canonical_disk(disks: set[str], path: str) -> None:
+    text = _as_str(path)
+    if not text:
+        return
+    resolved = _canonical_path(text)
+    if resolved.startswith("/dev/"):
+        disk = parent_disk_name(Path(resolved).name)
+        if disk:
+            disks.add(f"/dev/{disk}")
+        disks.add(resolved)
+    elif text.startswith("/dev/"):
+        disks.add(text)
+
+
+def authorized_boot_disks(*, use_cache: bool = True) -> set[str]:
+    """Return canonical disk paths that belong to the Republic Ballot OS boot USB stick."""
+    global _boot_disk_cache_key, _boot_disk_cache_at, _boot_disk_cache_val
+    test_allowed = _test_env_allowed()
+    override = os.environ.get("RBO_USB_BOOT_DISK", "").strip() if test_allowed else ""
+    cache_key = (override, test_allowed)
+    now = time.monotonic()
+    if (
+        use_cache
+        and _boot_disk_cache_key == cache_key
+        and (now - _boot_disk_cache_at) < _BOOT_DISK_CACHE_TTL
+    ):
+        return set(_boot_disk_cache_val)
+
     disks: set[str] = set()
-    override = os.environ.get("RBO_USB_BOOT_DISK", "").strip()
-    if override.startswith("/dev/"):
-        disks.add(override)
+    if override and test_allowed and override.startswith("/dev/"):
+        _add_canonical_disk(disks, override)
     try:
         lsblk_data = rbo_provision._read_lsblk()
         medium = rbo_provision._detect_live_medium_source()
         detected = rbo_provision.detect_boot_disk(lsblk_data, medium_source=medium)
         if detected:
-            disks.add(detected)
+            _add_canonical_disk(disks, detected)
     except Exception:
         lsblk_data = {}
     for mountpoint in ("/run/live/medium", "/lib/live/mount/medium", "/mnt/rbo-data"):
         source = _findmnt_source(mountpoint)
         if not source:
             continue
-        parent = rbo_provision.partition_parent_disk(lsblk_data, source) if lsblk_data else None
+        canonical_src = _canonical_path(source)
+        parent = rbo_provision.partition_parent_disk(lsblk_data, canonical_src) if lsblk_data else None
         if parent:
-            disks.add(parent)
+            _add_canonical_disk(disks, parent)
         else:
-            disks.add("/dev/" + parent_disk_name(Path(source).name))
+            _add_canonical_disk(disks, "/dev/" + parent_disk_name(Path(canonical_src).name))
+
+    _boot_disk_cache_key = cache_key
+    _boot_disk_cache_at = now
+    _boot_disk_cache_val = set(disks)
     return disks
 
 
@@ -248,17 +351,25 @@ def classify_usb_event(
     subsystem = _as_str(event.get("subsystem")).lower()
     devtype = _as_str(event.get("devtype")).lower()
     bus = _as_str(event.get("id_bus") or event.get("bus")).lower()
+    removable = _as_str(event.get("removable"))
     interfaces = usb_interface_classes(event.get("id_usb_interfaces"))
     kernel_name = Path(_as_str(event.get("kernel_name") or event.get("devname") or "")).name
     disk_name = _as_str(event.get("disk_name")) or parent_disk_name(kernel_name)
     disk_devname = _as_str(event.get("disk_devname")) or (f"/dev/{disk_name}" if disk_name else "")
-    authorized_names = set()
+    devpath = _canonical_path(_as_str(event.get("devpath")))
+    id_path = _as_str(event.get("id_path")) or devpath
+    busnum = _as_str(event.get("busnum"))
+    devnum = _as_str(event.get("devnum"))
+
+    authorized_names: set[str] = set()
     for item in boot_disks if boot_disks is not None else authorized_boot_disks():
         text = _as_str(item)
         if not text:
             continue
-        authorized_names.add(Path(text).name)
-        authorized_names.add(text)
+        canonical = _canonical_path(text)
+        for candidate in (text, canonical):
+            authorized_names.add(Path(candidate).name)
+            authorized_names.add(candidate)
 
     result = {
         "decision": "ignore",
@@ -271,8 +382,10 @@ def classify_usb_event(
         "serial": _as_str(event.get("id_serial_short") or event.get("serial")),
         "vendor": _as_str(event.get("id_vendor") or event.get("vendor")),
         "product": _as_str(event.get("id_model") or event.get("product")),
-        "devpath": _as_str(event.get("devpath")),
-        "id_path": _as_str(event.get("id_path") or event.get("devpath")),
+        "devpath": devpath,
+        "id_path": id_path,
+        "busnum": busnum,
+        "devnum": devnum,
         "devname": _as_str(event.get("devname") or (f"/dev/{kernel_name}" if kernel_name else "")),
         "interfaces": sorted(interfaces),
     }
@@ -289,16 +402,26 @@ def classify_usb_event(
         result["reason"] = "USB device is not mass storage"
         return result
 
-    if bus and bus != "usb":
+    lower_paths = f"{devpath} {id_path}".lower().replace("\\", "/")
+    is_usb_path = "-usb-" in lower_paths or "/usb" in lower_paths
+    is_removable_external = removable == "1"
+    is_usb_storage = (
+        bus == "usb"
+        or USB_STORAGE_CLASS in interfaces
+        or is_usb_path
+        or (subsystem == "block" and is_removable_external)
+    )
+
+    if bus and bus != "usb" and not is_usb_storage:
         result["reason"] = "not a USB device"
         return result
 
-    is_usb_storage = bus == "usb" or USB_STORAGE_CLASS in interfaces
     if subsystem == "usb" and USB_STORAGE_CLASS in interfaces and not disk_name:
         result["reason"] = "waiting for USB storage disk"
         return result
+
     if subsystem == "block" and not is_usb_storage:
-        result["reason"] = "not a USB device"
+        result["reason"] = "not a removable or USB block device"
         return result
 
     if disk_name and (disk_name in authorized_names or disk_devname in authorized_names):
@@ -320,7 +443,9 @@ def device_fingerprint(classified: dict[str, Any]) -> str:
         classified.get("product_id") or "",
         classified.get("serial") or "",
         classified.get("disk_devname") or classified.get("devname") or "",
-        classified.get("id_path") or classified.get("devpath") or "",
+        classified.get("devpath") or classified.get("id_path") or "",
+        classified.get("busnum") or "",
+        classified.get("devnum") or "",
     ]
     return "|".join(parts)
 
@@ -348,13 +473,22 @@ class UsbGuard:
         self._pending_session_records: list[dict[str, Any]] = []
         self._session_ingested: set[str] = set()
         self._dismissed_ids: set[str] = set()
+        self.integrity_error: str | None = None
+        self.quarantined_path: str | None = None
+        self.storage_error: str | None = None
+        self.storage_mode: str = "persistent"
         self._load()
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_dir_0700(self.runtime_dir)
         lock_path = self.runtime_dir / "lock"
-        with lock_path.open("a+", encoding="utf-8") as handle:
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "a+", encoding="utf-8") as handle:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
                 yield
@@ -363,39 +497,117 @@ class UsbGuard:
 
     def persist_dir(self) -> Path:
         if self._explicit_persist_dir is not None:
+            self.storage_mode = "persistent"
             return self._explicit_persist_dir
         env = os.environ.get("RBO_USB_AUDIT_DIR", "").strip()
         if env:
+            self.storage_mode = "persistent"
             return Path(env)
         data_dir = resolve_data_dir()
         if data_dir is not None:
+            self.storage_mode = "persistent"
             return data_dir
+        self.storage_mode = "ram_only"
+        if not self.storage_error:
+            self.storage_error = (
+                "RBO_DATA partition is unavailable; USB audit log is running in RAM-only fallback mode."
+            )
         return DEFAULT_FALLBACK_DIR
 
     def persist_path(self) -> Path:
         return self.persist_dir() / "usb_audit.json"
 
+    def ingested_path(self) -> Path:
+        return self.persist_dir() / "usb_ingested.json"
+
     def spool_dir(self) -> Path:
         return self.runtime_dir / "spool"
+
+    def quarantine_dir(self) -> Path:
+        return self.spool_dir() / "quarantine"
 
     def boot_disks(self) -> list[str]:
         if self._boot_disks_override is not None:
             return list(self._boot_disks_override)
         return sorted(authorized_boot_disks())
 
+    def _quarantine_audit_file(self, path: Path, reason: str) -> None:
+        ts = utc_now().replace(":", "").replace("-", "")
+        dest = path.with_name(f"{path.name}.corrupt.{ts}.{uuid.uuid4().hex[:8]}")
+        try:
+            os.replace(path, dest)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+            try:
+                _fsync_directory(dest.parent)
+            except OSError:
+                pass
+            self.quarantined_path = str(dest)
+            self.integrity_error = (
+                f"USB audit log integrity failure ({reason}); quarantined corrupt file to {dest.name}. "
+                "Tell the presiding judge before continuing."
+            )
+        except OSError as exc:
+            self.integrity_error = (
+                f"USB audit log integrity failure ({reason}); quarantine failed ({exc}). "
+                "Tell the presiding judge before continuing."
+            )
+
+    def _load_ingested_hashes(self) -> None:
+        ing_path = self.ingested_path()
+        if not ing_path.is_file():
+            return
+        try:
+            data = json.loads(ing_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        hashes = data.get("ingested_hashes") if isinstance(data, dict) else None
+        if isinstance(hashes, list):
+            for item in hashes:
+                text = _as_str(item)
+                if text:
+                    self._session_ingested.add(text)
+
+    def _save_ingested_hashes(self) -> None:
+        if self.integrity_error:
+            return
+        try:
+            _write_fsync_0600(
+                self.ingested_path(),
+                json.dumps(
+                    {"ingested_hashes": sorted(self._session_ingested), "updated_at": utc_now()},
+                    indent=2,
+                    sort_keys=True,
+                )
+                + "\n",
+            )
+        except OSError as exc:
+            self.storage_error = f"Unable to persist ingested USB audit state: {exc}"
+
     def _load(self) -> None:
+        self._load_ingested_hashes()
         path = self.persist_path()
         if not path.is_file():
             return
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            raw = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            self.storage_error = f"Unable to read USB audit log: {exc}"
+            return
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            self._quarantine_audit_file(path, f"invalid JSON: {exc.msg}")
             return
         records = payload.get("records") if isinstance(payload, dict) else payload
         if not isinstance(records, list):
+            self._quarantine_audit_file(path, "audit records field is not a list")
             return
-        ok, _detail = verify_chain("audit", records)
+        ok, detail = verify_chain("audit", records)
         if not ok:
+            self._quarantine_audit_file(path, f"hash chain verification failed: {detail}")
             return
         self.audit._records = [dict(record) for record in records]
         self._dismissed_ids = set()
@@ -410,15 +622,21 @@ class UsbGuard:
                 pending.append(dict(record))
         self._pending_session_records = pending
 
-    def _save(self) -> None:
+    def _save(self, *, force: bool = False) -> None:
+        if self.integrity_error and not force:
+            # Never silently overwrite or mask a tampered/corrupted audit log.
+            return
         path = self.persist_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "format": "republic-ballot-os-usb-audit",
             "hash": "SHA3-256",
             "records": self.audit.records,
         }
-        write_fsync(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        try:
+            _write_fsync_0600(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        except OSError as exc:
+            self.storage_mode = "ram_only"
+            self.storage_error = f"USB audit log write failed (RAM-only fallback): {exc}"
 
     def observe(self, event: dict[str, Any]) -> dict[str, Any] | None:
         """Classify one event and record a blocked unauthorized storage insertion."""
@@ -446,6 +664,8 @@ class UsbGuard:
             "disk_devname": classified["disk_devname"],
             "devpath": classified["devpath"],
             "id_path": classified["id_path"],
+            "busnum": classified["busnum"],
+            "devnum": classified["devnum"],
             "device_fingerprint": fingerprint,
             "recorded_at": recorded_at,
         }
@@ -463,14 +683,33 @@ class UsbGuard:
         return self.observe(event)
 
     def enqueue_kernel_name(self, kernel_name: str) -> Path:
-        """Write a spool file for the kiosk to ingest. Used by the udev helper."""
+        """Atomically write a unique spool file for the kiosk to ingest."""
         if not _KERNEL_NAME.match(kernel_name):
             raise ValueError("invalid kernel device name")
         spool = self.spool_dir()
-        spool.mkdir(parents=True, exist_ok=True)
-        path = spool / f"{utc_now().replace(':', '')}-{kernel_name}.json"
-        write_fsync(path, json.dumps({"kernel_name": kernel_name, "queued_at": utc_now()}) + "\n")
+        _ensure_dir_0700(spool)
+        filename = f"{time.monotonic_ns():020d}-{uuid.uuid4().hex}-{kernel_name}.json"
+        path = spool / filename
+        _write_fsync_0600(
+            path,
+            json.dumps({"kernel_name": kernel_name, "queued_at": utc_now()}) + "\n",
+        )
         return path
+
+    def _quarantine_spool_file(self, path: Path) -> None:
+        qdir = self.quarantine_dir()
+        _ensure_dir_0700(qdir)
+        dest = qdir / path.name
+        if dest.exists():
+            dest = qdir / f"{path.stem}.{uuid.uuid4().hex[:8]}{path.suffix}"
+        try:
+            os.replace(path, dest)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
 
     def poll(self) -> list[dict[str, Any]]:
         """Ingest spool files and scan sysfs for newly attached USB storage."""
@@ -480,19 +719,27 @@ class UsbGuard:
         spool = self.spool_dir()
         if spool.is_dir():
             for path in sorted(spool.glob("*.json")):
+                if not path.is_file():
+                    continue
+                valid = False
                 try:
                     payload = json.loads(path.read_text(encoding="utf-8"))
-                    kernel_name = _as_str(payload.get("kernel_name"))
-                    if kernel_name:
-                        record = self.observe_kernel_name(kernel_name)
-                        if record:
-                            new_records.append(record)
+                    if isinstance(payload, dict):
+                        kernel_name = _as_str(payload.get("kernel_name"))
+                        if kernel_name and _KERNEL_NAME.match(kernel_name):
+                            valid = True
+                            record = self.observe_kernel_name(kernel_name)
+                            if record:
+                                new_records.append(record)
                 except (OSError, json.JSONDecodeError, ValueError):
-                    pass
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
+                    valid = False
+                if valid:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                else:
+                    self._quarantine_spool_file(path)
         new_records.extend(self.scan_sysfs())
         self._refresh_attached_from_sysfs()
         return new_records
@@ -526,7 +773,7 @@ class UsbGuard:
                 continue
         # Keep fingerprints that are still present so a still-inserted stick
         # does not generate a second alert. Drop missing sticks so a replug
-        # is treated as a new insertion.
+        # or rapid swap on the same port is treated as a new insertion.
         self._attached = present
 
     def pending_session_records(self) -> list[dict[str, Any]]:
@@ -537,15 +784,19 @@ class UsbGuard:
         ]
 
     def mark_session_ingested(self, records: Iterable[dict[str, Any]]) -> None:
+        changed = False
         for record in records:
             event_hash = _as_str(record.get("hash"))
-            if event_hash:
+            if event_hash and event_hash not in self._session_ingested:
                 self._session_ingested.add(event_hash)
+                changed = True
         self._pending_session_records = [
             record
             for record in self._pending_session_records
             if _as_str(record.get("hash")) not in self._session_ingested
         ]
+        if changed:
+            self._save_ingested_hashes()
 
     def active_alerts(self) -> list[dict[str, Any]]:
         alerts = []
@@ -608,12 +859,21 @@ class UsbGuard:
             return dict(record)
 
     def _write_alert_snapshot(self) -> None:
-        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_dir_0700(self.runtime_dir)
         snapshot = {
             "alert": self.active_alert(),
+            "integrity_error": self.integrity_error,
+            "storage_error": self.storage_error,
+            "storage_mode": self.storage_mode,
             "updated_at": utc_now(),
         }
-        write_fsync(self.runtime_dir / "alert.json", json.dumps(snapshot, indent=2, sort_keys=True) + "\n")
+        try:
+            _write_fsync_0600(
+                self.runtime_dir / "alert.json",
+                json.dumps(snapshot, indent=2, sort_keys=True) + "\n",
+            )
+        except OSError:
+            pass
 
     def status(self) -> dict[str, Any]:
         alert = self.active_alert()
@@ -622,30 +882,30 @@ class UsbGuard:
             "alert": alert,
             "pending_count": len(self.active_alerts()),
             "audit_head": self.audit.head,
+            "integrity_error": self.integrity_error,
+            "quarantined_path": self.quarantined_path,
+            "storage_error": self.storage_error,
+            "storage_mode": self.storage_mode,
+            "degraded": bool(self.integrity_error or self.storage_error or self.storage_mode == "ram_only"),
         }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Republic Ballot OS unauthorized USB storage watcher")
-    parser.add_argument("--kernel-name", help="Kernel block device name from udev, such as sdc")
-    parser.add_argument("--enqueue", action="store_true", help="Queue the device for the kiosk instead of recording immediately")
-    parser.add_argument("--scan", action="store_true", help="Scan currently attached block devices")
+    parser = argparse.ArgumentParser(description="Republic Ballot OS unauthorized USB storage guard")
+    parser.add_argument("--kernel-name", help="Block device kernel name reported by udev")
+    parser.add_argument("--enqueue", action="store_true", help="Write a spool event for the kiosk")
+    parser.add_argument("--scan", action="store_true", help="Scan attached sysfs block devices")
     args = parser.parse_args(argv)
+
     guard = UsbGuard(enabled=True)
     if args.kernel_name:
         if args.enqueue:
-            path = guard.enqueue_kernel_name(args.kernel_name)
-            print(path)
-            return 0
-        record = guard.observe_kernel_name(args.kernel_name)
-        print(json.dumps({"recorded": bool(record), "record": record}, sort_keys=True))
-        return 0
+            guard.enqueue_kernel_name(args.kernel_name)
+        else:
+            guard.observe_kernel_name(args.kernel_name)
     if args.scan:
-        records = guard.scan_sysfs()
-        print(json.dumps({"recorded": len(records)}, sort_keys=True))
-        return 0
-    parser.error("provide --kernel-name or --scan")
-    return 2
+        guard.poll()
+    return 0
 
 
 if __name__ == "__main__":

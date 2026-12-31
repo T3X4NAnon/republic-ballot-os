@@ -198,7 +198,9 @@ def test_runtime_uses_liboqs_and_hybrid_iso_policy():
     assert "dilithium_py" not in pq_sign
     assert "from crypto import liboqs" in pq_sign
     assert "ctypes" in wrapper
+    assert "ML-DSA-87" in wrapper
     assert "ML-DSA-65" in wrapper
+    assert "SIG_ml_dsa_87" in pin
     assert "LIBOQS_SHA256=" in pin
     assert "build-liboqs.sh" in build
     assert "liboqs.so" in build
@@ -231,3 +233,92 @@ def test_production_runtime_has_no_simulated_scanner():
         assert "sample_deck" not in blob
     assert not (ROOT / "tabulator" / "generate_ballot.py").exists()
     assert (ROOT / "tests" / "generate_ballot.py").exists()
+
+
+def test_audio_and_unneeded_hardware_stripped():
+    listed = {
+        line.strip()
+        for line in (ROOT / "os-build" / "packages.list").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for forbidden in (
+        "alsa-utils",
+        "alsa-base",
+        "pulseaudio",
+        "pipewire",
+        "wireplumber",
+        "jackd",
+        "jackd2",
+        "speech-dispatcher",
+        "brltty",
+        "cron",
+        "anacron",
+        "unattended-upgrades",
+        "packagekit",
+    ):
+        assert forbidden not in listed
+
+    hw_conf = (ROOT / "os-build" / "modprobe.d" / "no-unneeded-hardware.conf").read_text(encoding="utf-8")
+    overlay_hw = (ROOT / "os-build" / "overlay" / "etc" / "modprobe.d" / "no-unneeded-hardware.conf").read_text(
+        encoding="utf-8"
+    )
+    assert hw_conf == overlay_hw
+    for token in (
+        "install snd /bin/false",
+        "install snd_hda_intel /bin/false",
+        "install soundcore /bin/false",
+        "install pcspkr /bin/false",
+        "install snd_usb_audio /bin/false",
+        "install uvcvideo /bin/false",
+        "install firewire_core /bin/false",
+        "install thunderbolt /bin/false",
+        "install nfs /bin/false",
+        "install cifs /bin/false",
+    ):
+        assert token in hw_conf
+    assert "blacklist squashfs" not in hw_conf
+    assert "blacklist ext4" not in hw_conf
+    assert "blacklist usblp" not in hw_conf
+
+    build_sh = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    assert "modprobe.blacklist=snd_hda_intel" in build_sh
+    assert "kernel/sound" in build_sh
+    assert "kernel/drivers/media" in build_sh
+    assert "kernel/drivers/net" in build_sh
+    assert "update-initramfs -u -k" in build_sh
+    assert "--mute-audio" in build_sh
+
+
+def test_kiosk_autologin_xset_unprivileged_browser_and_usb_path():
+    build = (ROOT / "os-build" / "build-iso.sh").read_text(encoding="utf-8")
+    # tty1 autologin drop-in must sort after live-config_autologin.conf.
+    assert "getty@tty1.service.d/zz-autologin.conf" in build
+    assert "getty@tty1.service.d/autologin.conf\" <<'EOF'" not in build
+    assert "zz-autologin.conf" > "live-config_autologin.conf"
+    assert "--autologin root" in build
+    # xset must be restored after the compiler purge and required.
+    assert "command -v xset" in build
+    assert "restoring x11-xserver-utils" in build
+    # Chromium runs as the unprivileged kiosk user with its sandbox enabled.
+    assert "useradd --system --user-group --create-home" in build
+    assert "runuser -u kiosk" in build
+    assert "--no-sandbox" not in build
+
+    path_unit = (
+        ROOT / "os-build" / "overlay" / "etc" / "systemd" / "system" / "rbo-usb-peripherals.path"
+    ).read_text(encoding="utf-8")
+    directives = [
+        line.strip()
+        for line in path_unit.splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "PathChanged=/var/ipp-usb/dev" in directives
+    assert not any(d.startswith("PathExists=") for d in directives)
+    assert not any(d.startswith("PathExistsGlob=") for d in directives)
+    assert not any(d.startswith("MakeDirectory=") for d in directives)
+    assert "systemctl enable rbo-usb-peripherals.service" in build
+
+    verify = (ROOT / "os-build" / "verify-image.sh").read_text(encoding="utf-8")
+    assert "../../work/iso/live/filesystem.squashfs" in verify
+    assert "does not match the filesystem.squashfs embedded" in verify
+    assert "/usr/bin/xset" in verify

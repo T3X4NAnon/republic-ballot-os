@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 ALLOWED_HOST_HEADERS = {"127.0.0.1:8080", "localhost:8080"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 KIOSK_TOKEN = secrets.token_urlsafe(32)
-KIOSK_VERSION = "0.1.3"
+KIOSK_VERSION = "0.1.5"
 
 app = FastAPI(
     title="Republic Ballot OS Kiosk",
@@ -126,6 +127,7 @@ def api_status() -> dict[str, Any]:
         "airgap": airgap_report(),
         "session": session.snapshot(),
         "usb_alert": usb_guard.active_alert() if usb_guard.enabled else None,
+        "usb_guard": usb_guard.status(),
     }
 
 
@@ -159,8 +161,24 @@ def api_usb_alert_ack(body: UsbAlertAckRequest) -> dict[str, Any]:
         "ok": True,
         "dismissed": record,
         "usb_alert": usb_guard.active_alert() if usb_guard.enabled else None,
+        "usb_guard": usb_guard.status(),
         "session": session.snapshot(),
     }
+
+
+@app.post("/api/reprint")
+async def api_reprint(request: Request) -> dict[str, Any]:
+    which = "zero"
+    try:
+        body = await request.json()
+        if isinstance(body, dict) and body.get("tape") == "closing":
+            which = "closing"
+    except Exception:
+        which = "zero"
+    try:
+        return session.reprint_tape(which)
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/scan")
@@ -251,7 +269,20 @@ def _ballot_file(ballot_id: str, *, overlay: bool) -> FileResponse:
     return FileResponse(path, media_type="image/png")
 
 
-def integrity_report() -> dict[str, Any]:
+_INTEGRITY_CACHE_TTL = 60.0
+_integrity_cache_at: float = 0.0
+_integrity_cache_val: dict[str, Any] | None = None
+
+
+def integrity_report(*, force: bool = False) -> dict[str, Any]:
+    global _integrity_cache_at, _integrity_cache_val
+    now = time.monotonic()
+    if (
+        not force
+        and _integrity_cache_val is not None
+        and (now - _integrity_cache_at) < _INTEGRITY_CACHE_TTL
+    ):
+        return _integrity_cache_val
     files = sorted(
         [
             *ROOT.joinpath("crypto").glob("*.py"),
@@ -271,12 +302,15 @@ def integrity_report() -> dict[str, Any]:
         digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
         digest.update(data)
         listed.append({"path": path.relative_to(ROOT).as_posix(), "sha3_256": file_hash})
-    return {
+    report = {
         "ok": True,
         "algorithm": "SHA3-256",
         "root_sha3_256": digest.hexdigest(),
         "files": listed,
     }
+    _integrity_cache_at = now
+    _integrity_cache_val = report
+    return report
 
 
 def airgap_report() -> dict[str, Any]:

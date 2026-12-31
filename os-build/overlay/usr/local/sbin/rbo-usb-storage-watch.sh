@@ -4,6 +4,7 @@
 # non-storage peripherals, keeps unauthorized storage unmounted, and
 # records a tamper-evident audit event when a drive is blocked.
 set -eu
+umask 077
 
 KERNEL_NAME="${1:-}"
 case "${KERNEL_NAME}" in
