@@ -22,10 +22,10 @@ chain of custody.
    acknowledgments.
 6. Cryptographically shuffles Cast Vote Records before hashing and signing.
 7. Prints opening and closing paper audit tapes that bind the
-   ephemeral ML-DSA-65 public-key fingerprint to the physical machine.
+   ephemeral ML-DSA-87 public-key fingerprint to the physical machine.
 8. Optionally writes an fsync-flushed, signed running snapshot of every
    accepted ballot to a writable Election Day volume labeled `RBO_DATA`.
-9. Signs the precinct bundle with NIST FIPS 204 **ML-DSA-65**.
+9. Signs the precinct bundle with NIST FIPS 204 **ML-DSA-87**.
 10. Verifies a single-session bundle or a multi-part power-loss recovery
     directory offline: signature, audit chain, shuffled CVRs, and tally math.
 
@@ -36,7 +36,7 @@ flowchart LR
   OMR -->|valid / undervote| CVR[In-memory CVRs]
   OMR -->|overvote / marginal| Adj[Bipartisan adjudication]
   CVR --> Shuffle[SystemRandom shuffle]
-  Shuffle --> Sign[ML-DSA-65 precinct signature]
+  Shuffle --> Sign[ML-DSA-87 precinct signature]
   Shuffle --> Checkpoint[Signed RBO_DATA state.json]
   Sign --> Bundle[Exported precinct bundle]
   Bundle --> Verify[Offline verifier]
@@ -96,7 +96,7 @@ toggle Light / Dark and A- / A+ text size without leaving the tap-only flow.
 ## Repository layout
 
 ```
-crypto/          ML-DSA-65 signing, SHA3-256 audit log, shuffled CVRs, offline verifier
+crypto/          ML-DSA-87 signing, SHA3-256 audit log, shuffled CVRs, offline verifier
 tabulator/       Ballot spec, OMR, scanner, printer, precinct session, RBO_DATA helper
 ui/              Localhost-only kiosk (FastAPI + vanilla HTML/CSS/JS, light theme by default)
 os-build/        Reproducible Debian minbase live-ISO pipeline and RBO_DATA mount notes
@@ -133,7 +133,7 @@ open `http://127.0.0.1:8080/` can read the token from the page. See
 
 1. Confirm the integrity, air-gap, and public-key fingerprint status strip.
 2. Tap **Open precinct and print zero tape**. Witnesses compare the full
-   ML-DSA-65 SHA3-256 fingerprint on the tape with the kiosk status strip.
+   ML-DSA-87 SHA3-256 fingerprint on the tape with the kiosk status strip.
 3. Attach a SANE USB scanner and tap **Scan paper ballot**. If no scanner is
    present, the kiosk reports a hardware error and records no ballot.
    Driverless USB eSCL scanners appear after `ipp-usb` publishes a localhost
@@ -172,7 +172,7 @@ voter.
 
 ## Public-key witnessing
 
-At precinct open the kiosk generates an ephemeral ML-DSA-65 keypair. The
+At precinct open the kiosk generates an ephemeral ML-DSA-87 keypair. The
 secret key stays in process memory and is never written to disk. The full
 SHA3-256 fingerprint of the public key is printed prominently on the opening
 zero tape beside bipartisan witness signature lines, repeated on the closing
@@ -201,7 +201,7 @@ insertions for the kiosk banner and audit log. See
 
 On every accepted ballot the kiosk freshly shuffles **all** CVRs in the
 current `part_XX`, signs the running snapshot with that part's ephemeral
-ML-DSA-65 key, and atomically writes `part_XX/state.json` (`tmp` → `flush` →
+ML-DSA-87 key, and atomically writes `part_XX/state.json` (`tmp` → `flush` →
 `fsync` → `os.replace` → directory `fsync`). The ballot is committed in RAM
 and shown as accepted only after that write succeeds. If `RBO_DATA` is
 unplugged, read-only, or full, the kiosk fails closed and reports a storage
@@ -287,14 +287,14 @@ os-build/verify-image.sh --policy
 
 ## Post-quantum verification workflow
 
-1. At precinct open, the kiosk generates an ML-DSA-65 keypair. The secret key
+1. At precinct open, the kiosk generates an ML-DSA-87 keypair. The secret key
    stays in process memory and is never written into the export bundle or
    onto `RBO_DATA`.
 2. System events append to the SHA3-256 audit hash chain. On each accepted
    ballot the full CVR list is shuffled and written as signed `state.json`.
 3. At precinct close, the kiosk shuffles the CVR list, canonicalizes the
    payload (election metadata, contests, audit log, shuffled CVRs, and tally),
-   hashes it with SHA3-256, and signs those bytes with ML-DSA-65 using
+   hashes it with SHA3-256, and signs those bytes with ML-DSA-87 using
    context `republic-ballot-os-v0.1.3`.
 4. An auditor on a separate offline machine runs:
 
@@ -307,7 +307,7 @@ The verifier checks, in order:
 
 - bundle, running-state, or legacy checkpoint format and algorithm identifier
 - payload SHA3-256
-- ML-DSA-65 signature and public-key fingerprint
+- ML-DSA-87 signature and public-key fingerprint
 - audit-log hash chain (session bundles)
 - shuffled CVR content hashes, with order-revealing fields rejected
 - recomputed tally versus the declared tally
@@ -316,11 +316,13 @@ The verifier checks, in order:
 Any edited total, swapped CVR, restored scan-order metadata, broken audit
 link, or altered signature fails verification.
 
-FIPS 204 sizes used by this implementation: public key 1952 bytes, secret key
-4032 bytes, signature 3309 bytes.
+FIPS 204 sizes used by this implementation (ML-DSA-87, NSA CNSA 2.0 / NIST
+Category 5): public key 2592 bytes, secret key 4896 bytes, signature 4627 bytes.
+Legacy v0.1.0–v0.1.4 ML-DSA-87 bundles (1952 / 4032 / 3309 bytes) remain
+verifiable offline.
 
 Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
-implementation of FIPS 204 ML-DSA-65 (`OQS_SIG_alg_ml_dsa_65`). The Python
+implementation of FIPS 204 ML-DSA-87 (`OQS_SIG_alg_ml_dsa_87`). The Python
 runtime talks to `liboqs.so` through the small `crypto/liboqs.py` `ctypes`
 wrapper. Bundle format, shuffled CVRs, RAM-only secret keys, SHA3-256
 public-key fingerprints, and the offline verifier are unchanged. Formal NIST

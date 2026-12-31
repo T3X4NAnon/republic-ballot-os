@@ -32,7 +32,7 @@ never mounted. The mount helper has no label-based fallback lookup.
 
 The live root is read-only SquashFS loaded into RAM (`boot=live toram`);
 runtime writes that are not durably saved disappear at power-off. The
-ML-DSA-65 secret key stays in RAM and is never written to disk.
+ML-DSA-87 secret key stays in RAM and is never written to disk.
 
 ## Persistent storage guard
 
@@ -47,7 +47,7 @@ ML-DSA-65 secret key stays in RAM and is never written to disk.
 
 1. The kiosk service sets `RBO_DATA_DIR=/mnt/rbo-data`. On every accepted
    ballot the kiosk freshly shuffles all CVRs in the current part, signs the
-   running snapshot with that part's ephemeral ML-DSA-65 key, and atomically
+   running snapshot with that part's ephemeral ML-DSA-87 key, and atomically
    writes `part_XX/state.json`. The ballot is accepted in RAM and in the UI
    only after that durable write succeeds.
 2. If power drops mid-day, every already-accepted ballot remains in the last

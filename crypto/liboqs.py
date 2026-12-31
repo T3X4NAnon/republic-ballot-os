@@ -1,8 +1,10 @@
-"""Minimal ctypes binding to liboqs ML-DSA-65.
+"""Minimal ctypes binding to liboqs ML-DSA-87 (CNSA 2.0) and legacy ML-DSA-65.
 
 This module loads a locally installed ``liboqs`` shared library and calls
-``OQS_SIG_alg_ml_dsa_65``. It performs no network access. Auditors can read
-the entire native binding in this file.
+``OQS_SIG_alg_ml_dsa_87`` by default (NSA CNSA 2.0 / NIST FIPS 204 Level 5),
+while retaining ``OQS_SIG_alg_ml_dsa_65`` for backward-compatible verification
+of v0.1.0-v0.1.4 bundles. It performs no network access. Auditors can read the
+entire native binding in this file.
 """
 
 from __future__ import annotations
@@ -12,14 +14,20 @@ import ctypes.util
 import os
 from pathlib import Path
 
-ALGORITHM = b"ML-DSA-65"
-PUBLIC_KEY_BYTES = 1952
-SECRET_KEY_BYTES = 4032
-SIGNATURE_BYTES = 3309
+ALGORITHM = b"ML-DSA-87"
+LEGACY_ALGORITHM = b"ML-DSA-65"
+
+# (public_key_bytes, secret_key_bytes, signature_bytes) per NIST FIPS 204.
+ALGORITHM_SPECS: dict[bytes, tuple[int, int, int]] = {
+    b"ML-DSA-87": (2592, 4896, 4627),
+    b"ML-DSA-65": (1952, 4032, 3309),
+}
+
+PUBLIC_KEY_BYTES, SECRET_KEY_BYTES, SIGNATURE_BYTES = ALGORITHM_SPECS[ALGORITHM]
 OQS_SUCCESS = 0
 
 _LIB: ctypes.CDLL | None = None
-_SIG: int | None = None
+_SIGS: dict[bytes, int] = {}
 
 # Production loads liboqs only from these root-owned system library directories.
 TRUSTED_LIB_DIRS = (
@@ -33,7 +41,7 @@ _DEV_PATH_OPT_IN = {"1", "true", "yes"}
 
 
 class LiboqsError(RuntimeError):
-    """Raised when liboqs is missing or an ML-DSA-65 operation fails."""
+    """Raised when liboqs is missing or an ML-DSA operation fails."""
 
 
 def library_path() -> str:
@@ -41,27 +49,45 @@ def library_path() -> str:
     return _load().path
 
 
-def keypair() -> tuple[bytes, bytes]:
-    """Generate an ML-DSA-65 keypair as raw FIPS 204 byte strings."""
-    lib, sig = _handle()
-    public_key = ctypes.create_string_buffer(PUBLIC_KEY_BYTES)
-    secret_key = ctypes.create_string_buffer(SECRET_KEY_BYTES)
+def _spec_for(algorithm: bytes) -> tuple[int, int, int]:
+    spec = ALGORITHM_SPECS.get(algorithm)
+    if spec is None:
+        raise LiboqsError(f"unsupported liboqs signature algorithm: {algorithm!r}")
+    return spec
+
+
+def keypair(algorithm: bytes = ALGORITHM) -> tuple[bytes, bytes]:
+    """Generate an ML-DSA keypair as raw FIPS 204 byte strings."""
+    pub_len, sec_len, _ = _spec_for(algorithm)
+    lib, sig = _handle(algorithm)
+    public_key = ctypes.create_string_buffer(pub_len)
+    secret_key = ctypes.create_string_buffer(sec_len)
     status = lib.OQS_SIG_keypair(sig, public_key, secret_key)
     if status != OQS_SUCCESS:
         _cleanse(lib, secret_key)
-        raise LiboqsError("liboqs ML-DSA-65 key generation failed")
-    public_bytes = public_key.raw[:PUBLIC_KEY_BYTES]
-    secret_bytes = secret_key.raw[:SECRET_KEY_BYTES]
+        raise LiboqsError(f"liboqs {algorithm.decode('ascii')} key generation failed")
+    public_bytes = public_key.raw[:pub_len]
+    secret_bytes = secret_key.raw[:sec_len]
     _cleanse(lib, secret_key)
     return public_bytes, secret_bytes
 
 
-def sign(secret_key: bytes, message: bytes, context: bytes) -> bytes:
-    """Sign ``message`` with ML-DSA-65 and a FIPS 204 context string."""
-    lib, sig = _handle()
-    signature = ctypes.create_string_buffer(SIGNATURE_BYTES)
+def sign(
+    secret_key: bytes,
+    message: bytes,
+    context: bytes,
+    algorithm: bytes = ALGORITHM,
+) -> bytes:
+    """Sign ``message`` with ML-DSA and a FIPS 204 context string."""
+    _, sec_len, sig_len = _spec_for(algorithm)
+    if len(secret_key) != sec_len:
+        raise LiboqsError(
+            f"{algorithm.decode('ascii')} secret key must be {sec_len} bytes, got {len(secret_key)}"
+        )
+    lib, sig = _handle(algorithm)
+    signature = ctypes.create_string_buffer(sig_len)
     signature_len = ctypes.c_size_t(0)
-    secret_buf = ctypes.create_string_buffer(secret_key, SECRET_KEY_BYTES)
+    secret_buf = ctypes.create_string_buffer(secret_key, sec_len)
     status = lib.OQS_SIG_sign_with_ctx_str(
         sig,
         signature,
@@ -73,14 +99,23 @@ def sign(secret_key: bytes, message: bytes, context: bytes) -> bytes:
         secret_buf,
     )
     _cleanse(lib, secret_buf)
-    if status != OQS_SUCCESS or signature_len.value != SIGNATURE_BYTES:
-        raise LiboqsError("liboqs ML-DSA-65 signing failed")
-    return signature.raw[:SIGNATURE_BYTES]
+    if status != OQS_SUCCESS or signature_len.value != sig_len:
+        raise LiboqsError(f"liboqs {algorithm.decode('ascii')} signing failed")
+    return signature.raw[:sig_len]
 
 
-def verify(public_key: bytes, message: bytes, signature: bytes, context: bytes) -> bool:
-    """Return True only when liboqs accepts the ML-DSA-65 signature."""
-    lib, sig = _handle()
+def verify(
+    public_key: bytes,
+    message: bytes,
+    signature: bytes,
+    context: bytes,
+    algorithm: bytes = ALGORITHM,
+) -> bool:
+    """Return True only when liboqs accepts the ML-DSA signature."""
+    pub_len, _, sig_len = _spec_for(algorithm)
+    if len(public_key) != pub_len or len(signature) != sig_len:
+        return False
+    lib, sig = _handle(algorithm)
     status = lib.OQS_SIG_verify_with_ctx_str(
         sig,
         message,
@@ -94,19 +129,21 @@ def verify(public_key: bytes, message: bytes, signature: bytes, context: bytes) 
     return status == OQS_SUCCESS
 
 
-def _handle() -> tuple[ctypes.CDLL, int]:
+def _handle(algorithm: bytes = ALGORITHM) -> tuple[ctypes.CDLL, int]:
+    _spec_for(algorithm)
     lib = _load()
-    global _SIG
-    if _SIG is None:
-        if not lib.OQS_SIG_alg_is_enabled(ALGORITHM):
-            raise LiboqsError("liboqs was built without ML-DSA-65")
-        if not lib.OQS_SIG_supports_ctx_str(ALGORITHM):
-            raise LiboqsError("liboqs ML-DSA-65 does not support FIPS 204 context strings")
-        sig = lib.OQS_SIG_new(ALGORITHM)
+    sig = _SIGS.get(algorithm)
+    if sig is None:
+        name = algorithm.decode("ascii")
+        if not lib.OQS_SIG_alg_is_enabled(algorithm):
+            raise LiboqsError(f"liboqs was built without {name}")
+        if not lib.OQS_SIG_supports_ctx_str(algorithm):
+            raise LiboqsError(f"liboqs {name} does not support FIPS 204 context strings")
+        sig = lib.OQS_SIG_new(algorithm)
         if not sig:
-            raise LiboqsError("liboqs could not construct an ML-DSA-65 signer")
-        _SIG = sig
-    return lib, _SIG
+            raise LiboqsError(f"liboqs could not construct an {name} signer")
+        _SIGS[algorithm] = sig
+    return lib, sig
 
 
 def _load() -> ctypes.CDLL:
@@ -136,22 +173,37 @@ def _canonical_library(path: Path) -> Path | None:
     return resolved
 
 
-def _is_trusted_library(resolved: Path) -> bool:
+def _is_trusted_library(path: Path) -> bool:
+    resolved = _canonical_library(path)
+    if resolved is None:
+        return False
+    in_trusted_dir = False
     for directory in TRUSTED_LIB_DIRS:
         try:
-            resolved.relative_to(directory.resolve())
-            return True
-        except (OSError, ValueError):
+            trusted_dir = directory.resolve(strict=True)
+        except OSError:
             continue
-    return False
+        if resolved.is_relative_to(trusted_dir):
+            in_trusted_dir = True
+            break
+    if not in_trusted_dir:
+        return False
+    try:
+        st = resolved.stat()
+        dir_st = resolved.parent.stat()
+    except OSError:
+        return False
+    if st.st_uid != 0 or (st.st_mode & 0o022):
+        return False
+    if dir_st.st_uid != 0 or (dir_st.st_mode & 0o022):
+        return False
+    return True
 
 
 def _accept_library(candidate: str, *, allow_untrusted: bool) -> str | None:
-    if not candidate:
-        return None
     path = Path(candidate)
     if not path.is_absolute():
-        # ctypes.util.find_library() may return a bare SONAME such as
+        # ctypes.util.find_library on Linux returns a SONAME such as
         # liboqs.so.10. Resolve that name only inside trusted directories.
         for directory in TRUSTED_LIB_DIRS:
             accepted = _accept_library(str(directory / candidate), allow_untrusted=False)
@@ -161,21 +213,21 @@ def _accept_library(candidate: str, *, allow_untrusted: bool) -> str | None:
     resolved = _canonical_library(path)
     if resolved is None:
         return None
-    if _is_trusted_library(resolved) or allow_untrusted:
+    if allow_untrusted or _is_trusted_library(resolved):
         return str(resolved)
     return None
 
 
 def _find_library() -> str:
-    override = os.environ.get("RBO_LIBOQS_PATH", "").strip()
+    override = os.environ.get("RBO_LIBOQS_PATH")
     if override:
         accepted = _accept_library(override, allow_untrusted=_dev_path_allowed())
         if accepted:
             return accepted
         raise LiboqsError(
             "RBO_LIBOQS_PATH must name a liboqs shared library under a trusted "
-            "system library directory, or RBO_LIBOQS_ALLOW_DEV_PATH=1 must be "
-            "set for an explicit development/test override"
+            "root-owned system directory (set RBO_LIBOQS_ALLOW_DEV_PATH=1 only "
+            "for local development)"
         )
 
     candidates: list[str] = []

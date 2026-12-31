@@ -194,7 +194,7 @@ policy_check() {
     echo "MISSING: running-state format identifier for per-ballot snapshots" >&2
     failed=1
   fi
-  if ! grep -q 'ML-DSA-65 PUBLIC KEY SHA3-256 FINGERPRINT' "${ROOT}/tabulator/printer.py"; then
+  if ! grep -q 'ML-DSA-87 PUBLIC KEY SHA3-256 FINGERPRINT' "${ROOT}/tabulator/printer.py"; then
     echo "MISSING: prominent public-key fingerprint on audit tapes" >&2
     failed=1
   fi
@@ -207,7 +207,7 @@ policy_check() {
     failed=1
   fi
   if grep -RInE 'secret_key|SECRET_KEY' "${ROOT}/tabulator/session.py" | grep -E 'write|dump|export' >/dev/null; then
-    echo "FORBIDDEN: ML-DSA-65 secret key must stay in RAM" >&2
+    echo "FORBIDDEN: ML-DSA-87 secret key must stay in RAM" >&2
     failed=1
   fi
 
@@ -225,8 +225,8 @@ policy_check() {
     echo "MISSING: crypto/liboqs.py ctypes wrapper" >&2
     failed=1
   fi
-  if ! grep -q 'ctypes' "${ROOT}/crypto/liboqs.py" || ! grep -q 'ML-DSA-65' "${ROOT}/crypto/liboqs.py"; then
-    echo "MISSING: ctypes liboqs ML-DSA-65 wrapper" >&2
+  if ! grep -q 'ctypes' "${ROOT}/crypto/liboqs.py" || ! grep -q 'ML-DSA-87' "${ROOT}/crypto/liboqs.py"; then
+    echo "MISSING: ctypes liboqs ML-DSA-87 wrapper" >&2
     failed=1
   fi
   if ! grep -q 'from crypto import liboqs' "${ROOT}/crypto/pq_sign.py"; then

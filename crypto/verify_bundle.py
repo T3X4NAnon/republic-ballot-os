@@ -15,7 +15,14 @@ from typing import Any
 
 from crypto.audit_log import canonical_json, sha3_256_hex, verify_chain
 from crypto.cvr import verify_exported_cvrs
-from crypto.pq_sign import ALGORITHM, decode_hex, public_key_fingerprint, verify_bytes
+from crypto.pq_sign import (
+    ALGORITHM,
+    LEGACY_ALGORITHM,
+    SUPPORTED_ALGORITHMS,
+    decode_hex,
+    public_key_fingerprint,
+    verify_bytes,
+)
 
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 STATE_FORMAT = "republic-ballot-os-running-state"
@@ -115,12 +122,12 @@ def verify_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def verify_state(state: dict[str, Any]) -> dict[str, Any]:
-    """Verify one ML-DSA-65-signed, shuffled per-ballot running snapshot."""
+    """Verify one ML-DSA-87-signed (or legacy ML-DSA-65), shuffled per-ballot running snapshot."""
     return _verify_signed_object(state, expected_format=STATE_FORMAT, require_audit=False)
 
 
 def verify_checkpoint(checkpoint: dict[str, Any]) -> dict[str, Any]:
-    """Verify one ML-DSA-65-signed, shuffled legacy batch checkpoint."""
+    """Verify one ML-DSA-87-signed (or legacy ML-DSA-65), shuffled legacy batch checkpoint."""
     return _verify_signed_object(checkpoint, expected_format=BATCH_FORMAT, require_audit=False)
 
 
@@ -459,15 +466,22 @@ def _verify_signed_object(
         return _report(checks)
     add("format", True, expected_format)
 
-    if document.get("algorithm") != ALGORITHM:
-        add("algorithm", False, f"expected {ALGORITHM}, got {document.get('algorithm')!r}")
+    declared_alg = document.get("algorithm")
+    if declared_alg == ALGORITHM:
+        add("algorithm", True, f"{ALGORITHM} (CNSA 2.0 / NIST FIPS 204 Level 5)")
+    elif declared_alg == LEGACY_ALGORITHM:
+        add("algorithm", True, f"{LEGACY_ALGORITHM} (legacy v0.1.4 compatibility)")
     else:
-        add("algorithm", True, ALGORITHM)
+        add(
+            "algorithm",
+            False,
+            f"expected {ALGORITHM} (or legacy {LEGACY_ALGORITHM}), got {declared_alg!r}",
+        )
 
     payload = document.get("payload")
     if not isinstance(payload, dict):
         add("payload", False, "missing payload object")
-        return _report(checks)
+        return _report(checks, algorithm=declared_alg)
 
     payload_bytes = canonical_json(payload)
     payload_hash = sha3_256_hex(payload_bytes)
@@ -478,24 +492,35 @@ def _verify_signed_object(
         payload_hash if declared_hash == payload_hash else "payload hash mismatch",
     )
 
-    try:
-        public_key = decode_hex(document["public_key_hex"])
-        signature = decode_hex(document["signature_hex"])
-        signature_ok = verify_bytes(public_key, payload_bytes, signature)
-        fingerprint = public_key_fingerprint(public_key)
-        declared_fp = document.get("public_key_fingerprint")
+    if declared_alg not in SUPPORTED_ALGORITHMS:
         add(
-            "ml_dsa_65_signature",
-            signature_ok,
-            "signature valid" if signature_ok else "signature invalid or tampered",
+            "ml_dsa_signature",
+            False,
+            f"unsupported or rejected signature algorithm: {declared_alg!r}",
         )
-        add(
-            "public_key_fingerprint",
-            declared_fp == fingerprint,
-            fingerprint if declared_fp == fingerprint else "fingerprint mismatch",
-        )
-    except Exception as exc:
-        add("ml_dsa_65_signature", False, f"could not verify signature: {exc}")
+    else:
+        try:
+            public_key = decode_hex(document["public_key_hex"])
+            signature = decode_hex(document["signature_hex"])
+            signature_ok = verify_bytes(
+                public_key, payload_bytes, signature, algorithm=declared_alg
+            )
+            fingerprint = public_key_fingerprint(public_key, algorithm=declared_alg)
+            declared_fp = document.get("public_key_fingerprint")
+            add(
+                "ml_dsa_signature",
+                signature_ok,
+                f"{declared_alg} signature valid"
+                if signature_ok
+                else f"{declared_alg} signature invalid or tampered",
+            )
+            add(
+                "public_key_fingerprint",
+                declared_fp == fingerprint,
+                fingerprint if declared_fp == fingerprint else "fingerprint mismatch",
+            )
+        except Exception as exc:
+            add("ml_dsa_signature", False, f"could not verify signature: {exc}")
 
     if require_audit:
         audit_ok, audit_detail = verify_chain("audit", payload.get("audit_log", []))
@@ -515,7 +540,7 @@ def _verify_signed_object(
         "tally matches CVRs" if tally_ok else "declared tally does not match CVR recomputation",
     )
 
-    return _report(checks)
+    return _report(checks, algorithm=declared_alg)
 
 
 def _check_audit_events(records: list[dict[str, Any]], add) -> None:
@@ -568,11 +593,17 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
     )
 
 
-def _report(checks: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
+def _report(
+    checks: list[dict[str, Any]], *, algorithm: Any = None
+) -> dict[str, Any]:
+    report: dict[str, Any] = {
         "ok": all(check["ok"] for check in checks) and bool(checks),
         "checks": checks,
     }
+    if algorithm is not None:
+        report["algorithm"] = algorithm
+        report["legacy_algorithm"] = algorithm == LEGACY_ALGORITHM
+    return report
 
 
 def _first_failure(report: dict[str, Any]) -> str:

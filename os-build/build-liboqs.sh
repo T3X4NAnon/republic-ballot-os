@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download, verify, and build the pinned constant-time liboqs ML-DSA-65 runtime.
+# Download, verify, and build the pinned constant-time liboqs ML-DSA-87 / ML-DSA-65 runtime.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -86,7 +86,7 @@ if [[ ! -d "${SRC_DIR}" ]]; then
   exit 1
 fi
 
-echo "==> building constant-time liboqs ML-DSA-65"
+echo "==> building constant-time liboqs ML-DSA-87 (CNSA 2.0) + ML-DSA-65"
 cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${INSTALL_DIR}" \

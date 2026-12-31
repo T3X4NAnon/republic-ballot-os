@@ -12,7 +12,7 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Cast Vote Records (CVRs) and precinct contest totals
 - Ballot secrecy: the unlinkability of a published CVR from voter arrival order
 - The SHA3-256 hash-chained audit log of system and session events
-- The ML-DSA-65 precinct signing key and exported tally bundle
+- The ML-DSA-87 precinct signing key and exported tally bundle
 - Signed `RBO_DATA` per-ballot `state.json` snapshots used after a power loss
 - The boot image and application code that produce those records
 
@@ -100,20 +100,20 @@ Debian LTS patch.
 | --- | --- |
 | Remote intrusion | No NetworkManager, wpa_supplicant, OpenSSH, Bluetooth, or wireless firmware; kernel NIC and Wi-Fi modules blacklisted; `avahi-daemon`, `cups-browsed`, and `saned` masked; CUPS and `ipp-usb` bound to localhost |
 | Persistent malware | Read-only SquashFS root; writes land in a RAM overlay and disappear at power-off |
-| Record tampering | Append-only SHA3-256 hash chain for system/session audit events; ML-DSA-65 signatures on shuffled CVR sets |
+| Record tampering | Append-only SHA3-256 hash chain for system/session audit events; ML-DSA-87 signatures on shuffled CVR sets |
 | Ballot secrecy | CVRs shuffled with `secrets.SystemRandom().shuffle` on every durable snapshot and in the final export; timestamps, sequential scan numbers, and per-ballot `prev_hash` links omitted |
-| Key substitution | Full ML-DSA-65 public-key SHA3-256 fingerprint printed on the opening zero tape, repeated on the closing tape, and shown in the kiosk status strip for witness comparison |
+| Key substitution | Full ML-DSA-87 public-key SHA3-256 fingerprint printed on the opening zero tape, repeated on the closing tape, and shown in the kiosk status strip for witness comparison |
 | Power loss | UPS plus writable `RBO_DATA` volume; fsync-flushed signed shuffled `state.json` after every accepted ballot; reboot starts a new witnessed keypair as the next part |
 | Local API abuse | Bind `127.0.0.1` only; strict `Host` allow-list; CORS disabled; `Origin` and `Sec-Fetch-Site` checks; per-boot bearer token injected into the kiosk page. This is browser/CSRF hardening on a single-user localhost kiosk, not local-process authentication |
-| Signature forgery after quantum attack | NIST FIPS 204 ML-DSA-65 signatures on the exported precinct bundle and per-ballot running snapshots |
+| Signature forgery after quantum attack | NSA CNSA 2.0 / NIST FIPS 204 Level 5 ML-DSA-87 signatures on the exported precinct bundle and per-ballot running snapshots (with offline verification compatibility for legacy v0.1.0–v0.1.4 ML-DSA-65 bundles) |
 | Ambiguous marks | OMR flags marginal and overvote ballots for bipartisan adjudication |
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
 | Unauthorized USB storage | After boot, only the pinned boot stick is accepted as USB storage. Any other USB disk stays unmounted, is recorded in the SHA3-256 audit chain, and raises a poll-worker banner until acknowledged. USB scanners, printers, and HID devices do not raise that banner |
-| Secret-key leakage | ML-DSA-65 private key remains in RAM and is never written to disk |
+| Secret-key leakage | ML-DSA-87 private key remains in RAM and is never written to disk |
 
 Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
-implementation of FIPS 204 ML-DSA-65. The live image contains only the runtime
+implementation of FIPS 204 ML-DSA-87. The live image contains only the runtime
 shared library. Formal NIST FIPS 140-3 or EAC laboratory certification remains
 a deploying jurisdiction's certification step.
 
@@ -203,7 +203,7 @@ the results on the opening zero tape envelope.
 - [ ] The scan screen offers only **Scan paper ballot**; no demo or simulated scan control is present
 - [ ] A scan with no SANE USB scanner attached fails with a hardware error and records no CVR
 - [ ] Status bar SHA3-256 self-check matches the expected application digest
-- [ ] Status strip shows the full ML-DSA-65 public-key fingerprint after open
+- [ ] Status strip shows the full ML-DSA-87 public-key fingerprint after open
 - [ ] Opening zero tape shows every contest at zero
 - [ ] Opening zero tape prints the full public-key fingerprint
 - [ ] Two witnesses sign the zero tape and confirm the fingerprint matches the
@@ -257,7 +257,7 @@ unfixed flaw that could affect an election.
 
 ### Scope and response process
 
-- **In scope:** Air-gap bypasses, cryptographic or ML-DSA-65 signing flaws,
+- **In scope:** Air-gap bypasses, cryptographic or ML-DSA-87 signing flaws,
   OMR tabulation errors, `RBO_DATA` auto-provisioning or mount-safety bugs,
   boot-time hash verification bypasses, localhost kiosk API hardening, and
   reproducible ISO build integrity.

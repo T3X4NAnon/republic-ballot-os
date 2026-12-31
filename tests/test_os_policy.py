@@ -198,7 +198,9 @@ def test_runtime_uses_liboqs_and_hybrid_iso_policy():
     assert "dilithium_py" not in pq_sign
     assert "from crypto import liboqs" in pq_sign
     assert "ctypes" in wrapper
+    assert "ML-DSA-87" in wrapper
     assert "ML-DSA-65" in wrapper
+    assert "SIG_ml_dsa_87" in pin
     assert "LIBOQS_SHA256=" in pin
     assert "build-liboqs.sh" in build
     assert "liboqs.so" in build

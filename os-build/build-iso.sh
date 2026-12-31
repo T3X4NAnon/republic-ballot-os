@@ -52,7 +52,7 @@ need make
 rm -rf "${WORK_DIR}"
 mkdir -p "${CHROOT}" "${OUT_DIR}" "${WORK_DIR}/iso/live" "${WORK_DIR}/iso/boot/grub"
 
-echo "==> building pinned constant-time liboqs ML-DSA-65 runtime"
+echo "==> building pinned constant-time liboqs ML-DSA-87 (CNSA 2.0) + ML-DSA-65 runtime"
 # Compile on the build host from a SHA-256-verified upstream tarball. Only the
 # runtime shared library is copied into the chroot; compilers stay off the
 # final SquashFS image.
@@ -258,10 +258,11 @@ chroot "${CHROOT}" env PYTHONPATH=/opt/republic-ballot-os \
 from crypto.pq_sign import generate_keypair, sign_bytes, verify_bytes
 from crypto import liboqs
 
-public_key, secret_key = generate_keypair()
-signature = sign_bytes(secret_key, b"republic-ballot-os-liboqs-smoke")
-if not verify_bytes(public_key, b"republic-ballot-os-liboqs-smoke", signature):
-    raise SystemExit("liboqs ML-DSA-65 smoke test failed")
+for alg in ("ML-DSA-87", "ML-DSA-65"):
+    public_key, secret_key = generate_keypair(algorithm=alg)
+    signature = sign_bytes(secret_key, b"republic-ballot-os-liboqs-smoke", algorithm=alg)
+    if not verify_bytes(public_key, b"republic-ballot-os-liboqs-smoke", signature, algorithm=alg):
+        raise SystemExit(f"liboqs {alg} smoke test failed")
 print(f"liboqs runtime: {liboqs.library_path()}")
 PY
 
