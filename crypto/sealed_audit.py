@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from crypto.audit_log import canonical_json, sha3_256_hex
+from crypto.durable import UnsafeFileError, read_secure_regular_file
 
 COMMITMENT_FORMAT = "republic-ballot-os-poll-worker-commitment"
 CUSTODY_FORMAT = "republic-ballot-os-poll-worker-custody"
@@ -95,8 +96,8 @@ def custody_filename(kind: str) -> str:
 def load_custody_record(path: str | Path) -> dict[str, Any]:
     target = Path(path)
     try:
-        payload = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        payload = json.loads(read_secure_regular_file(target, secret=True).decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, UnsafeFileError) as exc:
         raise SealedAuditError(f"could not read custody file {target.name}: {exc}") from exc
     if not isinstance(payload, dict):
         raise SealedAuditError("custody file is not a JSON object")

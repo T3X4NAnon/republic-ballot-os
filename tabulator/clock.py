@@ -150,10 +150,12 @@ def clock_seal_mac(key: bytes, payload: dict[str, Any]) -> str:
 
 def load_clock_seal_key(root: Path, *, create: bool = False) -> bytes | None:
     path = root / CLOCK_SEAL_KEY_NAME
-    if path.is_file():
+    if path.exists() or path.is_symlink():
+        from crypto.durable import UnsafeFileError, read_secure_regular_file
+
         try:
-            data = bytes.fromhex(path.read_text(encoding="utf-8").strip())
-        except ValueError:
+            data = bytes.fromhex(read_secure_regular_file(path, secret=True).decode("utf-8").strip())
+        except (ValueError, UnicodeDecodeError, UnsafeFileError):
             return None
         return data if len(data) >= 32 else None
     if not create:
@@ -168,21 +170,23 @@ def load_clock_seal_key(root: Path, *, create: bool = False) -> bytes | None:
 def authenticate_clock_seal(root: Path) -> tuple[dict[str, Any] | None, str | None]:
     """Return a verified clock seal, or a tamper/corruption reason."""
     seal_path = root / CLOCK_SEAL_NAME
-    if not seal_path.is_file():
+    if not seal_path.exists() and not seal_path.is_symlink():
         return None, None
+    from crypto.durable import UnsafeFileError, read_secure_regular_file
+
     try:
-        payload = json.loads(seal_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, "clock seal is unreadable or corrupt"
+        payload = json.loads(read_secure_regular_file(seal_path, secret=True).decode("utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError, UnsafeFileError):
+        return None, "clock seal is unreadable, unsafe, or corrupt"
     if not isinstance(payload, dict):
         return None, "clock seal is not a JSON object"
     key_path = root / CLOCK_SEAL_KEY_NAME
-    if not key_path.is_file():
+    if not key_path.exists() and not key_path.is_symlink():
         return None, "clock seal is unsigned"
     try:
-        key = bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
-    except ValueError:
-        return None, "clock seal key is corrupt"
+        key = bytes.fromhex(read_secure_regular_file(key_path, secret=True).decode("utf-8").strip())
+    except (ValueError, UnicodeDecodeError, UnsafeFileError):
+        return None, "clock seal key is unsafe or corrupt"
     declared = str(payload.get("mac_hex") or "")
     expected = clock_seal_mac(key, payload)
     if not declared or not hmac.compare_digest(declared, expected):

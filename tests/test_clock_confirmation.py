@@ -449,11 +449,111 @@ def test_ambiguous_custody_glob_is_rejected(tmp_path):
         custody = root / name / "custody"
         custody.mkdir(parents=True)
         src = session.part_dir / "custody" / "opening_poll_workers.json"
-        (custody / "opening_poll_workers.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        opening_path = custody / "opening_poll_workers.json"
+        opening_path.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        os.chmod(opening_path, 0o600)
         close_src = session.part_dir / "custody" / "closing_poll_workers.json"
-        (custody / "closing_poll_workers.json").write_text(close_src.read_text(encoding="utf-8"), encoding="utf-8")
+        closing_path = custody / "closing_poll_workers.json"
+        closing_path.write_text(close_src.read_text(encoding="utf-8"), encoding="utf-8")
+        os.chmod(closing_path, 0o600)
     with pytest.raises(ValueError, match="ambiguous"):
         inspect_bundle_poll_workers(bundle, root)
+
+
+def test_confirmation_storage_failure_allows_retry(tmp_path, monkeypatch):
+    from tabulator.session import StorageError
+
+    session = PrecinctSession(work_dir=tmp_path / "session")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tabulator.session.write_fsync", boom)
+    with pytest.raises(StorageError):
+        session.confirm_opening_clock(OPEN_1, OPEN_2)
+    assert session.clock_confirmed is False
+    assert session.opening_commitment is None
+    monkeypatch.undo()
+    snapshot = session.confirm_opening_clock(OPEN_1, OPEN_2)
+    assert snapshot["clock"]["confirmed"] is True
+
+
+def test_override_storage_failure_does_not_stick_review_flag(tmp_path, monkeypatch):
+    from tabulator.session import StorageError
+
+    data_dir = tmp_path / "rbo-data"
+    data_dir.mkdir()
+    future = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+    (data_dir / "clock_seal.json").write_text(
+        json.dumps({"last_wall_time": future.isoformat().replace("+00:00", "Z")}),
+        encoding="utf-8",
+    )
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock(OPEN_1, OPEN_2, acknowledge_anomaly=True)
+    session.open_precinct()
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    set_wall_clock_for_tests(lambda: past)
+    assert session.snapshot()["clock"]["needs_review"] is True
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tabulator.session.write_fsync", boom)
+    with pytest.raises(StorageError):
+        session.acknowledge_clock_override(CLOSE_1, CLOSE_2)
+    assert session.clock_review_confirmed is False
+    monkeypatch.undo()
+    session.acknowledge_clock_override(CLOSE_1, CLOSE_2)
+    assert session.clock_review_confirmed is True
+
+
+def test_verifier_rejects_duplicate_signoff_events(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle = session.export_bundle()
+    records = [dict(record) for record in bundle["payload"]["audit_log"]]
+    confirmed = dict(next(record for record in records if record["event"] == "clock_confirmed"))
+    confirmed["seq"] = len(records)
+    confirmed["prev_hash"] = records[-1]["hash"]
+    confirmed["monotonic_ns"] = int(records[-1]["monotonic_ns"]) + 1
+    from crypto.audit_log import HashChain
+
+    confirmed["hash"] = HashChain._digest(confirmed)
+    records.append(confirmed)
+    tampered = dict(bundle)
+    tampered["payload"] = dict(bundle["payload"])
+    tampered["payload"]["audit_log"] = records
+    report = verify_bundle(tampered)
+    assert report["ok"] is False
+    details = " ".join(check["detail"] for check in report["checks"] if not check["ok"])
+    assert "duplicate" in details
+
+
+def test_symlinked_clock_key_and_custody_are_rejected(tmp_path):
+    from crypto.sealed_audit import SealedAuditError, load_custody_record
+    from tabulator.clock import authenticate_clock_seal, load_clock_seal_key
+
+    data_dir = tmp_path / "rbo-data"
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    real_key = data_dir / "clock_seal.key"
+    real_custody = session.work_dir / "custody" / "opening_poll_workers.json"
+    key_link = tmp_path / "key-link"
+    custody_link = tmp_path / "custody-link"
+    key_link.symlink_to(real_key)
+    custody_link.symlink_to(real_custody)
+    linked_root = tmp_path / "linked-root"
+    linked_root.mkdir()
+    (linked_root / "clock_seal.key").symlink_to(real_key)
+    (linked_root / "clock_seal.json").symlink_to(data_dir / "clock_seal.json")
+    assert load_clock_seal_key(linked_root) is None
+    seal, reason = authenticate_clock_seal(linked_root)
+    assert seal is None
+    assert reason
+    with pytest.raises(SealedAuditError, match="symlink|unsafe|could not read"):
+        load_custody_record(custody_link)
 
 
 def test_inspect_clock_window_and_regression(tmp_path):

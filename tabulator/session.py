@@ -450,6 +450,31 @@ class PrecinctSession:
             "override_acknowledged": bool(acknowledge_anomaly and report.get("needs_review")),
         }
         public, custody = commit_poll_workers("opening", first, second, extra)
+        previous = {
+            "opening_commitment": self.opening_commitment,
+            "opening_custody": self.opening_custody,
+            "opening_confirmation_hash": self.opening_confirmation_hash,
+            "clock_confirmed": self.clock_confirmed,
+            "clock_review_confirmed": self.clock_review_confirmed,
+            "overridden": set(self._overridden_anomaly_keys),
+            "confirmed_at": self.confirmed_at,
+            "confirmed_monotonic_ns": self.confirmed_monotonic_ns,
+            "audit_records": self.audit.records,
+        }
+        try:
+            self._write_custody_record("opening", custody)
+            self._persist_clock_seal()
+        except StorageError:
+            self.opening_commitment = previous["opening_commitment"]
+            self.opening_custody = previous["opening_custody"]
+            self.opening_confirmation_hash = previous["opening_confirmation_hash"]
+            self.clock_confirmed = previous["clock_confirmed"]
+            self.clock_review_confirmed = previous["clock_review_confirmed"]
+            self._overridden_anomaly_keys = set(previous["overridden"])
+            self.confirmed_at = previous["confirmed_at"]
+            self.confirmed_monotonic_ns = previous["confirmed_monotonic_ns"]
+            self.audit._records = [dict(record) for record in previous["audit_records"]]
+            raise
         self.opening_commitment = public
         self.opening_custody = custody
         self.opening_confirmation_hash = public["commitment_sha3_256"]
@@ -483,8 +508,6 @@ class PrecinctSession:
                 "worker_count": 2,
             },
         )
-        self._write_custody_record("opening", custody)
-        self._persist_clock_seal()
         return self.snapshot()
 
     def acknowledge_clock_override(self, worker_1: str, worker_2: str) -> dict[str, Any]:
@@ -507,6 +530,17 @@ class PrecinctSession:
                 "anomalies": report.get("anomalies") or [],
             },
         )
+        previous_review = self.clock_review_confirmed
+        previous_keys = set(self._overridden_anomaly_keys)
+        previous_audit = self.audit.records
+        try:
+            self._write_custody_record("clock_review", custody)
+            self._persist_clock_seal()
+        except StorageError:
+            self.clock_review_confirmed = previous_review
+            self._overridden_anomaly_keys = previous_keys
+            self.audit._records = [dict(record) for record in previous_audit]
+            raise
         self.clock_review_confirmed = True
         self._overridden_anomaly_keys = {
             self._anomaly_key(item) for item in report.get("anomalies") or []
@@ -520,8 +554,6 @@ class PrecinctSession:
                 "override": True,
             },
         )
-        self._write_custody_record("clock_review", custody)
-        self._persist_clock_seal()
         return self.snapshot()
 
     def adjust_clock(

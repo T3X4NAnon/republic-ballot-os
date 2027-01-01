@@ -3,7 +3,47 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
+
+
+class UnsafeFileError(ValueError):
+    """Raised when a custody or clock-seal path is a symlink or has unsafe permissions."""
+
+
+def read_secure_regular_file(path: str | Path, *, secret: bool = True) -> bytes:
+    """Read a regular file after rejecting symlinks and unsafe permissions."""
+    target = Path(path)
+    try:
+        info = os.lstat(target)
+    except OSError as exc:
+        raise UnsafeFileError(f"could not inspect {target.name}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise UnsafeFileError(f"refusing symlink {target.name}")
+    if not stat.S_ISREG(info.st_mode):
+        raise UnsafeFileError(f"{target.name} is not a regular file")
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o022:
+        raise UnsafeFileError(f"{target.name} is group- or world-writable")
+    if secret and (mode & 0o077):
+        raise UnsafeFileError(f"{target.name} must be mode 0o600")
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(target), flags)
+    try:
+        opened = os.fstat(fd)
+        if stat.S_ISLNK(opened.st_mode) or not stat.S_ISREG(opened.st_mode):
+            raise UnsafeFileError(f"{target.name} changed during open")
+        chunks = []
+        while True:
+            block = os.read(fd, 65536)
+            if not block:
+                break
+            chunks.append(block)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def write_fsync(

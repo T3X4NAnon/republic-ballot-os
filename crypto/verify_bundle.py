@@ -642,6 +642,10 @@ def _check_audit_event_order(records: list[dict[str, Any]], add) -> None:
     events = [record.get("event") for record in records if isinstance(record, dict)]
     order_ok = True
     detail = "clock confirmation, opening, closing sign-off, and close are in order"
+    for unique_event in ("clock_confirmed", "closing_signoff", "precinct_close"):
+        if events.count(unique_event) > 1:
+            order_ok = False
+            detail = f"duplicate {unique_event} events are not allowed"
     if "precinct_open" in events:
         if "clock_confirmed" not in events or events.index("clock_confirmed") > events.index("precinct_open"):
             order_ok = False
@@ -681,16 +685,24 @@ def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
         if isinstance(payload.get("poll_worker_commitments"), dict)
         else {}
     )
-    opening_hash = None
-    closing_hash = None
+    opening_hashes: list[str] = []
+    closing_hashes: list[str] = []
     for record in records:
         if not isinstance(record, dict):
             continue
         body = record.get("payload") or {}
         if record.get("event") == "clock_confirmed":
-            opening_hash = body.get("commitment_sha3_256")
+            opening_hashes.append(str(body.get("commitment_sha3_256") or ""))
         if record.get("event") == "closing_signoff":
-            closing_hash = body.get("commitment_sha3_256")
+            closing_hashes.append(str(body.get("commitment_sha3_256") or ""))
+    if len(opening_hashes) > 1 or len(set(opening_hashes)) > 1:
+        add("duplicate_opening_commitment", False, "duplicate opening commitment hashes are not allowed")
+        return
+    if len(closing_hashes) > 1 or len(set(closing_hashes)) > 1:
+        add("duplicate_closing_commitment", False, "duplicate closing commitment hashes are not allowed")
+        return
+    opening_hash = opening_hashes[0] if opening_hashes else None
+    closing_hash = closing_hashes[0] if closing_hashes else None
     opening = commitments.get("opening") if isinstance(commitments, dict) else None
     opening_allow_ok, _opening_allow_detail = public_commitment_allowlist_ok(
         opening if isinstance(opening, dict) else None
