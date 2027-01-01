@@ -25,6 +25,10 @@ GENESIS_HASH = "0" * 64
 HASH_NAME = "SHA3-256"
 
 
+class MonotonicClockError(RuntimeError):
+    """Raised when CLOCK_MONOTONIC fails to advance between audit records."""
+
+
 def canonical_json(value: Any) -> bytes:
     """Serialize JSON in a deterministic form suitable for hashing and signing."""
     return json.dumps(
@@ -77,8 +81,10 @@ class HashChain:
         if self._records:
             previous_mono = int(self._records[-1].get("monotonic_ns") or 0)
         stamp = monotonic_ns()
-        if stamp <= previous_mono:
-            stamp = previous_mono + 1
+        if self._records and stamp <= previous_mono:
+            raise MonotonicClockError(
+                "CLOCK_MONOTONIC did not advance; refusing to forge a later timestamp"
+            )
         record = {
             "kind": self.kind,
             "seq": len(self._records),
@@ -126,13 +132,29 @@ class AuditLog(HashChain):
         super().__init__("audit")
 
     def record(self, event: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        return self.append(
-            {
-                "event": event,
-                "recorded_at": utc_now(),
-                "payload": payload or {},
-            }
-        )
+        body = {
+            "event": event,
+            "recorded_at": utc_now(),
+            "payload": payload or {},
+        }
+        try:
+            return self.append(body)
+        except MonotonicClockError as exc:
+            if event != "MONOTONIC_CLOCK_FAULT":
+                try:
+                    self.append(
+                        {
+                            "event": "MONOTONIC_CLOCK_FAULT",
+                            "recorded_at": utc_now(),
+                            "payload": {
+                                "detail": str(exc),
+                                "failed_event": event,
+                            },
+                        }
+                    )
+                except MonotonicClockError:
+                    pass
+            raise
 
 
 def verify_chain(kind: str, records: list[dict[str, Any]]) -> tuple[bool, str]:

@@ -16,7 +16,14 @@ from typing import Any
 from crypto.audit_log import canonical_json, sha3_256_hex, verify_chain
 from crypto.liboqs import LiboqsError
 from crypto.cvr import verify_exported_cvrs
-from crypto.sealed_audit import inspect_sealed_envelope, verify_sealed_envelope
+from crypto.sealed_audit import (
+    CUSTODY_DIR_NAME,
+    custody_filename,
+    inspect_custody_record,
+    load_custody_record,
+    public_payload_leaks_custody,
+    verify_commitment_against_custody,
+)
 from crypto.pq_sign import (
     ALGORITHM,
     LEGACY_ALGORITHM,
@@ -579,6 +586,7 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "CLOCK_OUT_OF_WINDOW",
         "clock_review_confirmed",
         "clock_confirmed",
+        "MONOTONIC_CLOCK_FAULT",
         "precinct_open",
         "zero_tape_printed",
         "tape_reprint",
@@ -626,6 +634,32 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         if not orphaned_dismissals
         else f"orphaned USB alert dismissal(s) without matching preceding block: {orphaned_dismissals}",
     )
+    _check_audit_event_order(records, add)
+
+
+def _check_audit_event_order(records: list[dict[str, Any]], add) -> None:
+    events = [record.get("event") for record in records if isinstance(record, dict)]
+    order_ok = True
+    detail = "clock confirmation, opening, closing sign-off, and close are in order"
+    if "precinct_open" in events:
+        if "clock_confirmed" not in events or events.index("clock_confirmed") > events.index("precinct_open"):
+            order_ok = False
+            detail = "clock_confirmed must precede precinct_open"
+    if "precinct_close" in events:
+        if "closing_signoff" not in events or events.index("closing_signoff") > events.index("precinct_close"):
+            order_ok = False
+            detail = "closing_signoff must precede precinct_close"
+        close_at = events.index("precinct_close")
+        later = events[close_at + 1 :]
+        forbidden = [event for event in later if event in {"precinct_open", "clock_confirmed", "closing_signoff"}]
+        if forbidden:
+            order_ok = False
+            detail = "no opening or scanning session events may follow a locked precinct_close"
+        close_payload = records[close_at].get("payload") or {}
+        if close_payload.get("tally_locked") is not True:
+            order_ok = False
+            detail = "precinct_close must lock the tally"
+    add("audit_event_order", order_ok, detail)
 
 
 def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
@@ -633,7 +667,19 @@ def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
     events = {record.get("event") for record in records if isinstance(record, dict)}
     if "clock_confirmed" not in events and "closing_signoff" not in events:
         return
-    sealed = payload.get("sealed_audit") if isinstance(payload.get("sealed_audit"), dict) else {}
+    leak = public_payload_leaks_custody(payload)
+    add(
+        "public_bundle_hides_poll_workers",
+        leak is None,
+        "public bundle contains only poll-worker commitments"
+        if leak is None
+        else f"public bundle leaks custody material: {leak}",
+    )
+    commitments = (
+        payload.get("poll_worker_commitments")
+        if isinstance(payload.get("poll_worker_commitments"), dict)
+        else {}
+    )
     opening_hash = None
     closing_hash = None
     for record in records:
@@ -641,44 +687,100 @@ def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
             continue
         body = record.get("payload") or {}
         if record.get("event") == "clock_confirmed":
-            opening_hash = body.get("sealed_envelope_sha3_256")
+            opening_hash = body.get("commitment_sha3_256")
         if record.get("event") == "closing_signoff":
-            closing_hash = body.get("sealed_envelope_sha3_256")
-        public_blob = json.dumps(body)
-        if "worker_1_full_name" in public_blob or "worker_2_full_name" in public_blob:
-            add(
-                "sealed_poll_worker_names",
-                False,
-                "public audit payload contains poll-worker full names",
-            )
-            return
-    opening_ok, opening_detail = verify_sealed_envelope(
-        sealed.get("opening") if isinstance(sealed, dict) else None,
-        str(opening_hash or payload.get("opening_confirmation_hash") or ""),
-        expected_kind="opening",
+            closing_hash = body.get("commitment_sha3_256")
+    opening = commitments.get("opening") if isinstance(commitments, dict) else None
+    opening_ok = (
+        isinstance(opening, dict)
+        and opening.get("kind") == "opening"
+        and opening.get("commitment_sha3_256")
+        and opening.get("commitment_sha3_256")
+        == (opening_hash or payload.get("opening_confirmation_hash"))
     )
-    add("sealed_opening_poll_workers", opening_ok, opening_detail)
+    add(
+        "opening_poll_worker_commitment",
+        bool(opening_ok),
+        str((opening or {}).get("commitment_sha3_256") or "missing opening commitment"),
+    )
     if "closing_signoff" in events or payload.get("tally_locked"):
-        closing_ok, closing_detail = verify_sealed_envelope(
-            sealed.get("closing") if isinstance(sealed, dict) else None,
-            str(closing_hash or payload.get("closing_confirmation_hash") or ""),
-            expected_kind="closing",
+        closing = commitments.get("closing") if isinstance(commitments, dict) else None
+        closing_ok = (
+            isinstance(closing, dict)
+            and closing.get("kind") == "closing"
+            and closing.get("commitment_sha3_256")
+            and closing.get("commitment_sha3_256")
+            == (closing_hash or payload.get("closing_confirmation_hash"))
         )
-        add("sealed_closing_poll_workers", closing_ok, closing_detail)
+        add(
+            "closing_poll_worker_commitment",
+            bool(closing_ok),
+            str((closing or {}).get("commitment_sha3_256") or "missing closing commitment"),
+        )
 
 
-def inspect_bundle_poll_workers(bundle: dict[str, Any]) -> dict[str, Any]:
-    """Recover sealed poll-worker full names for an official audit inspection."""
+def find_custody_dir(bundle_path: Path, custody: Path | None = None) -> Path:
+    if custody is not None:
+        return Path(custody)
+    if bundle_path.is_dir():
+        return bundle_path
+    sibling = bundle_path.parent / CUSTODY_DIR_NAME
+    if sibling.is_dir():
+        return sibling
+    return bundle_path.parent / CUSTODY_DIR_NAME
+
+
+def inspect_bundle_poll_workers(
+    bundle: dict[str, Any],
+    custody_dir: str | Path,
+) -> dict[str, Any]:
+    """Recover poll-worker names only after bundle verification and custody match."""
+    report = verify_bundle(bundle)
+    if not report.get("ok"):
+        raise ValueError("refusing to inspect sealed workers because bundle verification failed")
     payload = bundle.get("payload") if isinstance(bundle.get("payload"), dict) else bundle
-    sealed = payload.get("sealed_audit") if isinstance(payload, dict) else None
-    if not isinstance(sealed, dict):
-        raise ValueError("bundle has no sealed poll-worker audit record")
+    commitments = payload.get("poll_worker_commitments") if isinstance(payload, dict) else None
+    if not isinstance(commitments, dict):
+        raise ValueError("bundle has no poll-worker commitments")
+    root = Path(custody_dir)
     result: dict[str, Any] = {}
-    if sealed.get("opening"):
-        result["opening"] = inspect_sealed_envelope(sealed["opening"])
-    if sealed.get("closing"):
-        result["closing"] = inspect_sealed_envelope(sealed["closing"])
+    for kind in ("opening", "closing"):
+        public = commitments.get(kind)
+        if not public:
+            continue
+        custody_path = root / custody_filename(kind)
+        if not custody_path.is_file() and root.is_dir():
+            nested = list(root.glob(f"part_*/{CUSTODY_DIR_NAME}/{custody_filename(kind)}"))
+            if nested:
+                custody_path = nested[-1]
+        custody = load_custody_record(custody_path)
+        result[kind] = inspect_custody_record(public, custody, expected_kind=kind)
+        ok, detail = verify_commitment_against_custody(public, custody, expected_kind=kind)
+        if not ok:
+            raise ValueError(detail)
+    if not result:
+        raise ValueError("no poll-worker custody records were recovered")
     return result
+
+
+def inspect_recovery_poll_workers(root: Path) -> dict[str, Any]:
+    recovered: dict[str, Any] = {}
+    parts = sorted(path for path in root.iterdir() if path.is_dir() and path.name.startswith("part_"))
+    targets = parts or [root]
+    for part in targets:
+        bundle_path = part / "bundle.json"
+        if not bundle_path.is_file():
+            bundle_path = part / "precinct_bundle.json"
+        if not bundle_path.is_file():
+            continue
+        document = load_json_document(bundle_path)
+        recovered[part.name] = inspect_bundle_poll_workers(
+            document,
+            part / CUSTODY_DIR_NAME,
+        )
+    if not recovered:
+        raise ValueError("recovery folder has no closed bundle and custody records")
+    return recovered
 
 
 def _report(
@@ -735,7 +837,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--inspect-sealed-workers",
         action="store_true",
-        help="Open the sealed poll-worker audit record for an official audit inspection",
+        help="Open the custody poll-worker record after the bundle and commitment verify",
+    )
+    parser.add_argument(
+        "--custody",
+        type=Path,
+        default=None,
+        help="Custody directory that holds the 0o600 poll-worker records",
     )
     args = parser.parse_args(argv)
 
@@ -745,17 +853,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Republic Ballot OS verification: ERROR: {exc}", file=sys.stderr)
         return 2
     if args.inspect_sealed_workers:
+        if not report.get("ok"):
+            print(
+                "Republic Ballot OS verification: ERROR: refusing to inspect sealed workers because verification failed",
+                file=sys.stderr,
+            )
+            return 1
         try:
-            document = load_json_document(args.bundle) if args.bundle.is_file() else None
-            if document is None:
-                print("Republic Ballot OS verification: ERROR: sealed inspection needs a bundle file", file=sys.stderr)
+            if args.bundle.is_dir():
+                recovered = inspect_recovery_poll_workers(args.bundle)
+            elif args.bundle.is_file():
+                document = load_json_document(args.bundle)
+                recovered = inspect_bundle_poll_workers(
+                    document,
+                    find_custody_dir(args.bundle, args.custody),
+                )
+            else:
+                print("Republic Ballot OS verification: ERROR: sealed inspection needs a bundle or recovery folder", file=sys.stderr)
                 return 2
-            recovered = inspect_bundle_poll_workers(document)
         except Exception as exc:
             print(f"Republic Ballot OS verification: ERROR: {exc}", file=sys.stderr)
             return 2
         print(json.dumps(recovered, indent=2, sort_keys=True))
-        return 0 if report["ok"] else 1
+        return 0
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

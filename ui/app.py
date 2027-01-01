@@ -51,6 +51,7 @@ class UsbAlertAckRequest(BaseModel):
 class ClockConfirmRequest(BaseModel):
     worker_1: str
     worker_2: str
+    acknowledge_anomaly: bool = False
 
 
 class ClockAdjustRequest(BaseModel):
@@ -152,7 +153,21 @@ def api_status() -> dict[str, Any]:
 @app.post("/api/clock/confirm")
 def api_clock_confirm(body: ClockConfirmRequest) -> dict[str, Any]:
     try:
-        return session.confirm_opening_clock(body.worker_1, body.worker_2)
+        return session.confirm_opening_clock(
+            body.worker_1,
+            body.worker_2,
+            acknowledge_anomaly=body.acknowledge_anomaly,
+        )
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+
+@app.post("/api/clock/override")
+def api_clock_override(body: ClockConfirmRequest) -> dict[str, Any]:
+    try:
+        return session.acknowledge_clock_override(body.worker_1, body.worker_2)
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except StorageError as exc:

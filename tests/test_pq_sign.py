@@ -263,8 +263,10 @@ def test_session_wipes_key_on_close_and_reset(session, mock_sane_scanner):
     assert verify_bundle(session.export_bundle(), allow_legacy=False)["ok"]
     session.reprint_tape("closing")
 
-    session.open_precinct()
-    key = session.secret_key
+    from tabulator.session import SessionError
+
+    with pytest.raises(SessionError, match="locked"):
+        session.open_precinct()
     session.reset()
     assert session.secret_key is None
     assert key == bytearray(len(key))

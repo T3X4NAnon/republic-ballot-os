@@ -155,7 +155,7 @@ The same verifier runs offline for a single bundle or a recovery directory:
 ```bash
 .venv/bin/python -m crypto.verify_bundle var/session/precinct_bundle.json
 .venv/bin/python -m crypto.verify_bundle /mnt/rbo-data
-.venv/bin/python -m crypto.verify_bundle --inspect-sealed-workers var/session/precinct_bundle.json
+.venv/bin/python -m crypto.verify_bundle --inspect-sealed-workers --custody var/session/custody var/session/precinct_bundle.json
 ```
 
 Generate a printable test ballot for OMR development or a paper logic-and-accuracy

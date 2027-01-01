@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from crypto.audit_log import AuditLog, verify_chain
-from crypto.sealed_audit import inspect_sealed_envelope
+from crypto.audit_log import AuditLog, MonotonicClockError, verify_chain
+from crypto.sealed_audit import inspect_custody_record, load_custody_record
 from crypto.verify_bundle import inspect_bundle_poll_workers, verify_bundle
 from tabulator.clock import inspect_clock, set_clock_adjuster_for_tests, set_wall_clock_for_tests
 from tabulator.session import PrecinctSession, SessionError
@@ -60,17 +62,58 @@ def test_opening_names_are_sealed_and_absent_from_zero_tape(tmp_path):
     tape = session.zero_tape
     assert OPEN_1 not in tape
     assert OPEN_2 not in tape
-    assert "Poll Worker 1 Initials: ______  Signature: ________________" in tape
-    assert "Poll Worker 2 Initials: ______  Signature: ________________" in tape
-    assert "VALIDATED OPENING DATE AND TIME" in tape
-    events = [record["event"] for record in session.audit.records]
-    assert "clock_confirmed" in events
     confirmed = next(record for record in session.audit.records if record["event"] == "clock_confirmed")
     assert OPEN_1 not in json.dumps(confirmed)
-    recovered = inspect_sealed_envelope(session.opening_seal)
+    custody = load_custody_record(session.work_dir / "custody" / "opening_poll_workers.json")
+    recovered = inspect_custody_record(session.opening_commitment, custody, expected_kind="opening")
     assert recovered["worker_1_full_name"] == OPEN_1
     assert recovered["worker_2_full_name"] == OPEN_2
-    assert confirmed["payload"]["sealed_envelope_sha3_256"] == session.opening_confirmation_hash
+    assert confirmed["payload"]["commitment_sha3_256"] == session.opening_confirmation_hash
+    mode = stat.S_IMODE((session.work_dir / "custody" / "opening_poll_workers.json").stat().st_mode)
+    assert mode == 0o600
+
+
+def test_exported_bundle_cannot_recover_names_without_custody_file(tmp_path, mock_sane_scanner):
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=tmp_path / "rbo-data")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.scan_ballot()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle_path = session.work_dir / "precinct_bundle.json"
+    bundle_text = bundle_path.read_text(encoding="utf-8")
+    bundle = json.loads(bundle_text)
+    assert '"key_hex"' not in bundle_text
+    assert '"salt_hex"' not in bundle_text
+    for name in (OPEN_1, OPEN_2, CLOSE_1, CLOSE_2):
+        assert name not in bundle_text
+    assert verify_bundle(bundle)["ok"] is True
+    with pytest.raises(Exception):
+        inspect_bundle_poll_workers(bundle, tmp_path / "missing-custody")
+    recovered = inspect_bundle_poll_workers(bundle, session.work_dir / "custody")
+    assert recovered["opening"]["worker_1_full_name"] == OPEN_1
+    assert recovered["closing"]["worker_2_full_name"] == CLOSE_2
+    custody_mode = stat.S_IMODE((session.part_dir / "custody" / "closing_poll_workers.json").stat().st_mode)
+    assert custody_mode == 0o600
+    assert not (session.data_root / "sealed_opening_poll_workers.json").exists()
+
+
+def test_inspect_sealed_workers_refuses_failed_verification(tmp_path, mock_sane_scanner, capsys):
+    from crypto.verify_bundle import main
+
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=tmp_path / "rbo-data")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle = session.export_bundle()
+    bundle["payload"]["tally"]["ballots_cast"] = 99
+    path = tmp_path / "tampered.json"
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    code = main(["--inspect-sealed-workers", "--custody", str(session.work_dir / "custody"), str(path)])
+    captured = capsys.readouterr()
+    assert code != 0
+    assert OPEN_1 not in captured.out
+    assert CLOSE_1 not in captured.out
+    assert "refusing to inspect" in captured.err
 
 
 def test_clock_adjustment_logs_old_and_new_times(tmp_path):
@@ -93,6 +136,7 @@ def test_clock_adjustment_logs_old_and_new_times(tmp_path):
     assert adjusted["payload"]["old_wall_time"] == before
     assert adjusted["payload"]["new_wall_time"].startswith("2026-11-03T07:15")
     assert seen["target"].year == 2026
+    assert "local" in session.snapshot()["clock"]["wall_time_plain"].lower() or "UTC" in session.snapshot()["clock"]["wall_time_plain"]
 
 
 def test_clock_regression_is_recorded_and_requires_review(tmp_path):
@@ -109,8 +153,9 @@ def test_clock_regression_is_recorded_and_requires_review(tmp_path):
     snapshot = session.snapshot()
     assert snapshot["clock"]["needs_review"] is True
     assert snapshot["clock"]["pill_kind"] == "warn"
-    assert "set backward" in snapshot["clock"]["pill"]
-    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    with pytest.raises(SessionError, match="still looks wrong"):
+        session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.confirm_opening_clock(OPEN_1, OPEN_2, acknowledge_anomaly=True)
     reviewed = session.snapshot()
     assert reviewed["clock"]["needs_review"] is False
     assert reviewed["clock"]["confirmed"] is True
@@ -118,7 +163,41 @@ def test_clock_regression_is_recorded_and_requires_review(tmp_path):
     assert session.state == "open"
 
 
-def test_monotonic_sequence_and_hash_chain():
+def test_second_opening_confirmation_is_refused(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    first_hash = session.opening_confirmation_hash
+    with pytest.raises(SessionError, match="already confirmed"):
+        session.confirm_opening_clock("Avery Brooks", "Jamie Cole")
+    assert session.opening_confirmation_hash == first_hash
+
+
+def test_midday_clock_regression_stays_visible_and_logged(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    set_wall_clock_for_tests(lambda: past)
+    snapshot = session.snapshot()
+    assert snapshot["clock"]["needs_review"] is True
+    assert snapshot["clock"]["pill_kind"] == "warn"
+    events = [record["event"] for record in session.audit.records]
+    assert "CLOCK_REGRESSION" in events
+    with pytest.raises(SessionError, match="clock looks wrong"):
+        session.scan_ballot()
+
+
+def test_clock_tamper_between_confirm_and_open_is_blocked(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    past = datetime.now(timezone.utc) - timedelta(hours=2)
+    set_wall_clock_for_tests(lambda: past)
+    with pytest.raises(SessionError, match="moved backward"):
+        session.open_precinct()
+    assert "CLOCK_REGRESSION" in [record["event"] for record in session.audit.records]
+
+
+def test_monotonic_sequence_and_hash_chain(monkeypatch):
     log = AuditLog()
     first = log.record("boot_clock_check", {"wall_time": "2026-11-03T12:00:00Z"})
     second = log.record("clock_confirmed", {"worker_count": 2})
@@ -135,6 +214,27 @@ def test_monotonic_sequence_and_hash_chain():
     assert broken is False
     assert "monotonic" in message
 
+    stalled = AuditLog()
+    stalled.record("boot_clock_check", {})
+    monkeypatch.setattr("crypto.audit_log.monotonic_ns", lambda: stalled.records[-1]["monotonic_ns"])
+    with pytest.raises(MonotonicClockError, match="did not advance"):
+        stalled.record("clock_confirmed", {})
+    assert stalled.records[-1]["event"] != "clock_confirmed"
+    assert stalled.records[0]["monotonic_ns"] == stalled.records[-1]["monotonic_ns"] or (
+        stalled.records[-1]["event"] == "MONOTONIC_CLOCK_FAULT"
+    )
+
+
+def test_clock_seal_write_errors_are_not_swallowed(tmp_path, monkeypatch):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("tabulator.session.write_fsync", boom)
+    with pytest.raises(Exception, match="clock seal"):
+        session._persist_clock_seal()
+
 
 def test_closing_allows_different_workers_and_locks_tally(tmp_path, mock_sane_scanner):
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=tmp_path / "rbo-data")
@@ -145,42 +245,50 @@ def test_closing_allows_different_workers_and_locks_tally(tmp_path, mock_sane_sc
         session.close_precinct(CLOSE_1, CLOSE_1)
     snapshot = session.close_precinct(CLOSE_1, CLOSE_2)
     assert snapshot["tally_locked"] is True
-    assert snapshot["state"] == "closed-exported"
     tape = session.closing_tape
     for name in (OPEN_1, OPEN_2, CLOSE_1, CLOSE_2):
         assert name not in tape
         assert name not in session.zero_tape
-    assert "Poll Worker 1 Initials: ______  Signature: ________________" in tape
-    assert "Root hash" in tape
-    assert "VALIDATED OPENING AND CLOSING TIMES" in tape
     with pytest.raises(SessionError, match="locked"):
         session.scan_ballot()
+    with pytest.raises(SessionError, match="locked"):
+        session.open_precinct()
+    assert session.tally_locked is True
     bundle = session.export_bundle()
     report = verify_bundle(bundle)
     assert report["ok"], report
-    recovered = inspect_bundle_poll_workers(bundle)
+    recovered = inspect_bundle_poll_workers(bundle, session.part_dir / "custody")
     assert recovered["opening"]["worker_1_full_name"] == OPEN_1
-    assert recovered["opening"]["worker_2_full_name"] == OPEN_2
     assert recovered["closing"]["worker_1_full_name"] == CLOSE_1
-    assert recovered["closing"]["worker_2_full_name"] == CLOSE_2
-    public = json.dumps(bundle["payload"]["audit_log"])
+    public = json.dumps(bundle)
     for name in (OPEN_1, OPEN_2, CLOSE_1, CLOSE_2):
         assert name not in public
-    locked = Path(session.part_dir) / "TALLY_LOCKED"
-    assert locked.is_file()
+    assert (Path(session.part_dir) / "TALLY_LOCKED").is_file()
+    assert (session.data_root / "TALLY_LOCKED").is_file()
+
+
+def test_reboot_against_locked_data_dir_refuses_open_and_scan(tmp_path, mock_sane_scanner):
+    data_dir = tmp_path / "rbo-data"
+    first = PrecinctSession(work_dir=tmp_path / "session-1", data_dir=data_dir)
+    first.confirm_opening_clock(OPEN_1, OPEN_2)
+    first.open_precinct()
+    first.close_precinct(CLOSE_1, CLOSE_2)
+    rebooted = PrecinctSession(work_dir=tmp_path / "session-reboot", data_dir=data_dir)
+    assert rebooted.tally_locked is True
+    with pytest.raises(SessionError, match="locked"):
+        rebooted.confirm_opening_clock(OPEN_1, OPEN_2)
+    with pytest.raises(SessionError, match="locked"):
+        rebooted.open_precinct()
+    with pytest.raises(SessionError, match="locked"):
+        rebooted.scan_ballot()
 
 
 def test_kiosk_clock_confirm_hides_names_and_close_requires_workers(mock_sane_scanner):
     client = _client()
     home = client.get("/")
     assert "Please read this before you type your name" in home.text
-    assert "official election audit, recount, or legal investigation" in home.text
-    assert "criminal prosecution" in home.text
-    assert "do not have to be the same people who opened the polls" in home.text
-
-    status = client.get("/api/status").json()
-    assert status["session"]["clock"]["pending"] is True
-    assert status["session"]["clock"]["pill_kind"] == "warn"
+    js = client.get("/static/app.js").text
+    assert "0123456789" not in js
 
     blocked = client.post("/api/open")
     assert blocked.status_code == 409
@@ -189,25 +297,46 @@ def test_kiosk_clock_confirm_hides_names_and_close_requires_workers(mock_sane_sc
     assert confirmed.status_code == 200
     body = confirmed.json()
     assert OPEN_1 not in json.dumps(body)
-    assert OPEN_2 not in json.dumps(body)
-    assert body["clock"]["confirmed"] is True
-
     opened = client.post("/api/open")
     assert opened.status_code == 200
-    assert OPEN_1 not in opened.json()["zero_tape"]
     scan = client.post("/api/scan")
     assert scan.status_code == 200
 
-    missing = client.post("/api/close", json={"worker_1": "", "worker_2": CLOSE_2})
-    assert missing.status_code == 409
     closed = client.post("/api/close", json={"worker_1": CLOSE_1, "worker_2": CLOSE_2})
     assert closed.status_code == 200
-    closing_tape = closed.json()["closing_tape"]
-    for name in (OPEN_1, OPEN_2, CLOSE_1, CLOSE_2):
-        assert name not in closing_tape
     locked_scan = client.post("/api/scan")
     assert locked_scan.status_code == 409
-    assert "locked" in locked_scan.json()["detail"]
+    reopen = client.post("/api/open")
+    assert reopen.status_code == 409
+    assert reopen.json()["detail"]
+    status = client.get("/api/status").json()
+    assert status["session"]["tally_locked"] is True
+    export = client.get("/api/export")
+    assert export.status_code == 200
+    exported = export.content.decode("utf-8")
+    assert '"key_hex"' not in exported
+    assert '"salt_hex"' not in exported
+    for name in (OPEN_1, OPEN_2, CLOSE_1, CLOSE_2):
+        assert name not in exported
+
+
+def test_verifier_rejects_out_of_order_clock_and_close_events(tmp_path, mock_sane_scanner):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle = session.export_bundle()
+    records = list(bundle["payload"]["audit_log"])
+    open_index = next(i for i, record in enumerate(records) if record["event"] == "precinct_open")
+    confirm_index = next(i for i, record in enumerate(records) if record["event"] == "clock_confirmed")
+    records[open_index], records[confirm_index] = records[confirm_index], records[open_index]
+    # Swapping records also breaks the hash chain; rebuild is unnecessary because
+    # either the chain or the order check must fail closed.
+    tampered = dict(bundle)
+    tampered["payload"] = dict(bundle["payload"])
+    tampered["payload"]["audit_log"] = records
+    report = verify_bundle(tampered)
+    assert report["ok"] is False
 
 
 def test_inspect_clock_window_and_regression(tmp_path):

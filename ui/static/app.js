@@ -341,20 +341,19 @@ async function refresh() {
   renderStatus(await api("/api/status"));
 }
 
-function fillClockFields(iso) {
-  if (state.clockFieldsFilled || !iso) return;
-  const match = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
-  if (!match) return;
+function fillClockFields(clock) {
+  if (state.clockFieldsFilled || !clock) return;
+  const local = clock.wall_time_local || {};
   const values = {
-    "clock-year": match[1],
-    "clock-month": match[2],
-    "clock-day": match[3],
-    "clock-hour": match[4],
-    "clock-minute": match[5],
+    "clock-year": local.year,
+    "clock-month": local.month,
+    "clock-day": local.day,
+    "clock-hour": local.hour,
+    "clock-minute": local.minute,
   };
   for (const [id, value] of Object.entries(values)) {
     const field = document.getElementById(id);
-    if (field && !field.value) field.value = value;
+    if (field && !field.value && value != null) field.value = String(value).padStart(id === "clock-year" ? 4 : 2, "0");
   }
   state.clockFieldsFilled = true;
 }
@@ -364,7 +363,7 @@ function renderClockPanel(session, clock) {
   if (plain) {
     plain.textContent = clock.wall_time_plain || "Reading the computer clock…";
   }
-  fillClockFields(clock.wall_time);
+  fillClockFields(clock);
   const warning = document.getElementById("clock-warning");
   if (warning) {
     warning.hidden = !clock.needs_review;
@@ -376,6 +375,8 @@ function renderClockPanel(session, clock) {
   const nameGrid = document.querySelector("#clock-panel .name-grid");
   const notice = document.getElementById("opening-signoff-notice");
   const keyboard = document.getElementById("name-keyboard");
+  const overrideBox = document.getElementById("clock-override");
+  if (overrideBox) overrideBox.hidden = !clock.needs_review;
   if (clock.confirmed && !clock.needs_review) {
     if (confirmBtn) confirmBtn.hidden = true;
     if (adjustBox) adjustBox.hidden = true;
@@ -430,7 +431,7 @@ function updateSignoffButtons() {
 function setupNameKeyboard() {
   const root = document.getElementById("name-keyboard-keys");
   if (!root) return;
-  const keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-' ".split("").concat(["Space", "Backspace"]);
+  const keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-' ".split("").concat(["Space", "Backspace"]);
   root.replaceChildren();
   for (const key of keys) {
     const button = document.createElement("button");
@@ -440,7 +441,7 @@ function setupNameKeyboard() {
     button.addEventListener("click", () => typeIntoActiveField(key === "Space" ? " " : key));
     root.appendChild(button);
   }
-  for (const id of ["open-worker-1", "open-worker-2", "close-worker-1", "close-worker-2", "clock-year", "clock-month", "clock-day", "clock-hour", "clock-minute"]) {
+  for (const id of ["open-worker-1", "open-worker-2", "close-worker-1", "close-worker-2", "override-worker-1", "override-worker-2", "clock-year", "clock-month", "clock-day", "clock-hour", "clock-minute"]) {
     const field = document.getElementById(id);
     if (!field) continue;
     field.addEventListener("focus", () => {
@@ -491,6 +492,23 @@ document.getElementById("clock-adjust-btn").addEventListener("click", async () =
   }
 });
 
+document.getElementById("clock-override-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/clock/override", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        worker_1: document.getElementById("override-worker-1").value,
+        worker_2: document.getElementById("override-worker-2").value,
+      }),
+    });
+    clearNameFields(["override-worker-1", "override-worker-2"]);
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
 document.getElementById("clock-confirm-btn").addEventListener("click", async () => {
   try {
     await api("/api/clock/confirm", {
@@ -499,6 +517,7 @@ document.getElementById("clock-confirm-btn").addEventListener("click", async () 
       body: JSON.stringify({
         worker_1: document.getElementById("open-worker-1").value,
         worker_2: document.getElementById("open-worker-2").value,
+        acknowledge_anomaly: false,
       }),
     });
     clearNameFields(["open-worker-1", "open-worker-2"]);

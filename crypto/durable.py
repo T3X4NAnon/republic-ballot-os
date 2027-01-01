@@ -6,7 +6,13 @@ import os
 from pathlib import Path
 
 
-def write_fsync(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path:
+def write_fsync(
+    path: str | Path,
+    text: str,
+    *,
+    encoding: str = "utf-8",
+    mode: int | None = None,
+) -> Path:
     """Write ``text`` to ``path``, fsync the file, then fsync the directory.
 
     The sequence is ``tmp`` -> ``flush`` -> ``fsync`` -> ``os.replace`` ->
@@ -21,6 +27,8 @@ def write_fsync(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, target)
+    if mode is not None:
+        os.chmod(target, mode)
     _fsync_directory(target.parent)
     return target
 

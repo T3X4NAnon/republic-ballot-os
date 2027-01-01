@@ -51,6 +51,26 @@ def wall_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def local_timezone():
+    return datetime.now().astimezone().tzinfo
+
+
+def local_now() -> datetime:
+    return wall_now().astimezone(local_timezone())
+
+
+def local_timezone_label(moment: datetime | None = None) -> str:
+    stamp = moment if moment is not None else local_now()
+    label = stamp.tzname() or stamp.strftime("%Z") or "local time"
+    offset = stamp.strftime("%z")
+    if offset:
+        pretty = f"UTC{offset[:3]}:{offset[3:]}"
+        if label in {"UTC", "local time"}:
+            return pretty
+        return f"{label}, {pretty}"
+    return label
+
+
 def utc_now_iso() -> str:
     return wall_now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -71,18 +91,39 @@ def parse_iso(value: str | None) -> datetime | None:
 
 
 def plain_language_datetime(value: datetime | str | None = None) -> str:
-    """Format a timestamp the way a poll worker would read it aloud."""
+    """Format a timestamp in local time the way a poll worker would read it aloud."""
     if value is None:
-        moment = wall_now()
+        moment = local_now()
     elif isinstance(value, str):
-        moment = parse_iso(value) or wall_now()
+        parsed = parse_iso(value) or wall_now()
+        moment = parsed.astimezone(local_timezone())
     else:
-        moment = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        moment = aware.astimezone(local_timezone())
     hour = moment.strftime("%I").lstrip("0") or "12"
     return (
         f"{moment.strftime('%A')}, {moment.strftime('%B')} {moment.day}, {moment.year} "
-        f"at {hour}:{moment.strftime('%M')} {moment.strftime('%p')} UTC"
+        f"at {hour}:{moment.strftime('%M')} {moment.strftime('%p')} {local_timezone_label(moment)}"
     )
+
+
+def local_clock_fields(value: datetime | str | None = None) -> dict[str, int | str]:
+    if value is None:
+        moment = local_now()
+    elif isinstance(value, str):
+        parsed = parse_iso(value) or wall_now()
+        moment = parsed.astimezone(local_timezone())
+    else:
+        aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        moment = aware.astimezone(local_timezone())
+    return {
+        "year": moment.year,
+        "month": moment.month,
+        "day": moment.day,
+        "hour": moment.hour,
+        "minute": moment.minute,
+        "timezone": local_timezone_label(moment),
+    }
 
 
 def sanity_floor() -> datetime:
@@ -180,6 +221,8 @@ def inspect_clock(data_root: str | Path | None = None) -> dict[str, Any]:
         "ok": not anomalies,
         "now": now_iso,
         "now_plain": plain_language_datetime(now),
+        "now_local": local_clock_fields(now),
+        "timezone": local_timezone_label(),
         "monotonic_ns": monotonic_ns(),
         "last_sealed_wall_time": last_sealed,
         "sanity_floor": floor.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -192,7 +235,7 @@ def inspect_clock(data_root: str | Path | None = None) -> dict[str, Any]:
 def apply_system_clock(target: datetime) -> dict[str, Any]:
     """Set the system clock and, where supported, the motherboard hardware clock."""
     if target.tzinfo is None:
-        target = target.replace(tzinfo=timezone.utc)
+        target = target.replace(tzinfo=local_timezone())
     target = target.astimezone(timezone.utc).replace(microsecond=0)
     if _set_clock_impl is not None:
         return _set_clock_impl(target)

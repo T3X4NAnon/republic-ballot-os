@@ -334,7 +334,7 @@ def test_zero_tape_prints_os_hashes_and_real_election_requires_rbo_data(tmp_path
     sess_bad = PrecinctSession(
         spec_path=real_spec_path,
         work_dir=tmp_path / "work3",
-        data_dir=data_dir,
+        data_dir=tmp_path / "rbo_data_bad",
         os_verification_path=status_file,
     )
     sess_bad.confirm_opening_clock("Morgan Ellis", "Riley Chen")

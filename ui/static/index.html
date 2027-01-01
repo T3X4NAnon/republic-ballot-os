@@ -71,7 +71,7 @@
       <p>Look at the date and time below. If they are wrong, change them on this screen. Do not use the computer setup menus. Two poll workers must then enter their full names and confirm.</p>
       <p id="clock-plain" class="clock-plain">Reading the computer clock…</p>
       <div class="clock-adjust" id="clock-adjust">
-        <p>If the date or time is wrong, type the correct numbers in these boxes, then tap Save the corrected date and time.</p>
+        <p>If the date or time is wrong, type the correct local date and time in these boxes, then tap Save the corrected date and time.</p>
         <div class="clock-grid">
           <label>Year <input id="clock-year" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label>
           <label>Month <input id="clock-month" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
@@ -101,6 +101,18 @@
         <div id="name-keyboard-keys" class="name-keyboard-keys"></div>
       </div>
       <button id="clock-confirm-btn" type="button">Confirm date and time</button>
+      <div id="clock-override" hidden>
+        <p>If the clock warning is still showing and the date and time cannot be corrected, two poll workers may record an override. Type both full names again, then tap Record clock override.</p>
+        <div class="name-grid">
+          <label>Override poll worker 1 full name
+            <input id="override-worker-1" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Override poll worker 2 full name
+            <input id="override-worker-2" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+        <button id="clock-override-btn" type="button">Record clock override</button>
+      </div>
       <p id="clock-confirm-status" class="print-status" hidden></p>
     </section>
 
