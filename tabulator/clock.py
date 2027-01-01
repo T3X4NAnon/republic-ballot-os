@@ -63,12 +63,12 @@ def local_timezone_label(moment: datetime | None = None) -> str:
     stamp = moment if moment is not None else local_now()
     label = stamp.tzname() or stamp.strftime("%Z") or "local time"
     offset = stamp.strftime("%z")
-    if offset:
-        pretty = f"UTC{offset[:3]}:{offset[3:]}"
-        if label in {"UTC", "local time"}:
-            return pretty
-        return f"{label}, {pretty}"
-    return label
+    if offset in {"+0000", "-0000", ""}:
+        return "UTC" if label in {"UTC", "local time", ""} else label
+    pretty = f"UTC{offset[:3]}:{offset[3:]}"
+    if label in {"UTC", "local time"}:
+        return pretty
+    return f"{label} ({pretty})"
 
 
 def utc_now_iso() -> str:
