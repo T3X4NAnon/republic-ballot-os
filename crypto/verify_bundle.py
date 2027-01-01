@@ -36,7 +36,7 @@ from crypto.pq_sign import (
 BUNDLE_FORMAT = "republic-ballot-os-precinct-bundle"
 STATE_FORMAT = "republic-ballot-os-running-state"
 BATCH_FORMAT = "republic-ballot-os-batch-checkpoint"
-BUNDLE_VERSION = "0.1.5"
+BUNDLE_VERSION = "0.1.6"
 LEGACY_WARNING = (
     "WARNING: legacy ML-DSA-65 record accepted for backward compatibility; "
     "this record does not meet CNSA 2.0, which requires ML-DSA-87. "

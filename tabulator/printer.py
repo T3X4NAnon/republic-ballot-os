@@ -45,7 +45,7 @@ def opening_zero_tape(
 ) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.5",
+        "REPUBLIC BALLOT OS  v0.1.6",
         "PRECINCT OPENING ZERO TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
@@ -113,7 +113,7 @@ def closing_tally_tape(
 ) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
-        "REPUBLIC BALLOT OS  v0.1.5",
+        "REPUBLIC BALLOT OS  v0.1.6",
         "PRECINCT CLOSING TALLY TAPE",
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
