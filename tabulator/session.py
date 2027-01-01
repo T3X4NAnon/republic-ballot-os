@@ -55,7 +55,7 @@ from tabulator.clock import (
     wall_now,
 )
 from tabulator.data_dir import next_part_dir, resolve_data_dir
-from tabulator.os_verify import read_os_verification_status
+from tabulator.os_verify import is_live_booted_iso, read_os_verification_status
 from tabulator.omr import interpret_ballot, render_overlay
 from tabulator.poll_workers import PollWorkerError, validate_two_full_names
 from tabulator.printer import (
@@ -666,7 +666,10 @@ class PrecinctSession:
         if not self.clock_confirmed or self.opening_commitment is None:
             raise SessionError(CLOCK_CONFIRM_REQUIRED)
         self._guard_clock_before_open()
-        os_ver = read_os_verification_status(self.os_verification_path)
+        os_ver = read_os_verification_status(
+            self.os_verification_path,
+            require_verified=is_live_booted_iso(),
+        )
         if not os_ver.get("ok"):
             raise SessionError("OS SquashFS hash verification failed; refusing to open precinct")
         if self.data_root is None and self._explicit_data_dir is None:
@@ -911,7 +914,10 @@ class PrecinctSession:
             "contests": self._contest_payload(),
             "audit_log": close_audit.records,
             "cvrs": exported_cvrs,
-            "os_verification": read_os_verification_status(self.os_verification_path),
+            "os_verification": read_os_verification_status(
+                self.os_verification_path,
+                require_verified=is_live_booted_iso(),
+            ),
             "tally": tally,
             "opening_confirmation_hash": self.opening_confirmation_hash,
             "closing_confirmation_hash": closing_public["commitment_sha3_256"],
@@ -1076,7 +1082,10 @@ class PrecinctSession:
             "require_rbo_data": self.require_data,
             "is_sample_election": self.is_sample_election,
             "storage_mode": "persistent" if self.data_root is not None else "ram-only",
-            "os_verification": read_os_verification_status(self.os_verification_path),
+            "os_verification": read_os_verification_status(
+                self.os_verification_path,
+                require_verified=is_live_booted_iso(),
+            ),
             "last_ballot_durable": self.last_ballot_durable,
             "prior_parts_recovered": recovery["prior_parts_recovered"],
             "prior_parts_ok": recovery["prior_parts_ok"],

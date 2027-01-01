@@ -217,7 +217,11 @@ def _write_status(status_path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def read_os_verification_status(status_path: Path | None = None) -> dict[str, Any]:
+def read_os_verification_status(
+    status_path: Path | None = None,
+    *,
+    require_verified: bool = False,
+) -> dict[str, Any]:
     """Read the boot-time verification result for the kiosk UI and Zero Tape."""
     live = is_live_booted_iso()
     target = status_path
@@ -231,7 +235,7 @@ def read_os_verification_status(status_path: Path | None = None) -> dict[str, An
             # live ISO boot.
             target = DEFAULT_STATUS_PATH
     if not target.exists():
-        if live:
+        if live or require_verified:
             return {
                 "ok": False,
                 "status": "missing-status",
@@ -244,6 +248,7 @@ def read_os_verification_status(status_path: Path | None = None) -> dict[str, An
             "status": "not-booted-live",
             "computed_sha256": None,
             "computed_sha3_256": None,
+            "dev_mode": True,
             "detail": "Live SquashFS verification runs automatically on the booted ISO.",
         }
     try:

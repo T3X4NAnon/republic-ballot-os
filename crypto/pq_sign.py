@@ -72,17 +72,14 @@ def sign_bytes(
     secret_key: bytes | bytearray,
     message: bytes,
     *,
-    deterministic: bool = False,
     algorithm: str = ALGORITHM,
     context: bytes | None = None,
 ) -> bytes:
     """Sign ``message`` with ML-DSA-87 (default) or an explicitly named supported algorithm.
 
-    ``deterministic`` is accepted for call-site compatibility. liboqs implements
-    FIPS 204 hedged signing, so two signatures of the same payload may differ
-    and both still verify.
+    liboqs implements FIPS 204 hedged signing, so two signatures of the same
+    payload may differ and both still verify.
     """
-    del deterministic
     _, sec_len, sig_len = algorithm_sizes(algorithm)
     _expect_len(secret_key, sec_len, "secret key", algorithm)
     ctx = SIGNING_CONTEXTS[algorithm] if context is None else context
