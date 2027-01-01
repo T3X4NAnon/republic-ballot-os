@@ -7,8 +7,10 @@ kernel monotonic clock so a later wall-clock change cannot rewrite history.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
-import os
+import secrets
 import shutil
 import subprocess
 import time
@@ -16,10 +18,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-# Matches the default ISO SOURCE_DATE_EPOCH used by the reproducible build.
-BUILD_SANITY_FLOOR_EPOCH = int(os.environ.get("SOURCE_DATE_EPOCH", "1767225600") or "1767225600")
+# Build-baked sanity floor: 2026-01-01T00:00:00Z. Runtime environment
+# variables must not move CLOCK_OUT_OF_WINDOW detection.
+BUILD_SANITY_FLOOR_EPOCH = 1767225600
 SANITY_WINDOW = timedelta(days=5 * 365)
 CLOCK_SEAL_NAME = "clock_seal.json"
+CLOCK_SEAL_KEY_NAME = "clock_seal.key"
+CLOCK_SEAL_FORMAT = "republic-ballot-os-clock-seal"
 
 _wall_clock: Callable[[], datetime] | None = None
 _set_clock_impl: Callable[[datetime], dict[str, Any]] | None = None
@@ -134,10 +139,97 @@ def sanity_ceiling() -> datetime:
     return sanity_floor() + SANITY_WINDOW
 
 
-def read_last_sealed_wall_time(data_root: str | Path | None) -> str | None:
-    """Return the latest sealed wall-clock time stored on the single USB stick."""
-    if data_root is None:
+def _canonical_seal_bytes(payload: dict[str, Any]) -> bytes:
+    body = {key: value for key, value in payload.items() if key != "mac_hex"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+
+
+def clock_seal_mac(key: bytes, payload: dict[str, Any]) -> str:
+    return hmac.new(key, _canonical_seal_bytes(payload), hashlib.sha3_256).hexdigest()
+
+
+def load_clock_seal_key(root: Path, *, create: bool = False) -> bytes | None:
+    path = root / CLOCK_SEAL_KEY_NAME
+    if path.is_file():
+        try:
+            data = bytes.fromhex(path.read_text(encoding="utf-8").strip())
+        except ValueError:
+            return None
+        return data if len(data) >= 32 else None
+    if not create:
         return None
+    key = secrets.token_bytes(32)
+    from crypto.durable import write_fsync
+
+    write_fsync(path, key.hex() + "\n", mode=0o600)
+    return key
+
+
+def authenticate_clock_seal(root: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Return a verified clock seal, or a tamper/corruption reason."""
+    seal_path = root / CLOCK_SEAL_NAME
+    if not seal_path.is_file():
+        return None, None
+    try:
+        payload = json.loads(seal_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, "clock seal is unreadable or corrupt"
+    if not isinstance(payload, dict):
+        return None, "clock seal is not a JSON object"
+    key_path = root / CLOCK_SEAL_KEY_NAME
+    if not key_path.is_file():
+        return None, "clock seal is unsigned"
+    try:
+        key = bytes.fromhex(key_path.read_text(encoding="utf-8").strip())
+    except ValueError:
+        return None, "clock seal key is corrupt"
+    declared = str(payload.get("mac_hex") or "")
+    expected = clock_seal_mac(key, payload)
+    if not declared or not hmac.compare_digest(declared, expected):
+        return None, "clock seal authentication failed"
+    if payload.get("format") != CLOCK_SEAL_FORMAT:
+        return None, "clock seal format is unexpected"
+    return payload, None
+
+
+def _verified_signed_timestamps(path: Path) -> list[str]:
+    from crypto.verify_bundle import load_json_document, verify_bundle, verify_state
+
+    try:
+        document = load_json_document(path)
+    except Exception:
+        return []
+    if path.name == "state.json":
+        report = verify_state(document)
+    else:
+        report = verify_bundle(document)
+    if not report.get("ok"):
+        return []
+    payload = document.get("payload") if isinstance(document, dict) else None
+    if not isinstance(payload, dict):
+        return []
+    stamps = [str(payload.get("closed_at") or ""), str(payload.get("opened_at") or "")]
+    for record in payload.get("audit_log") or []:
+        if isinstance(record, dict):
+            stamps.append(str(record.get("recorded_at") or ""))
+    return [stamp for stamp in stamps if stamp]
+
+
+def read_last_sealed_wall_time(data_root: str | Path | None) -> str | None:
+    """Return the latest cryptographically verified sealed wall-clock time."""
+    report = inspect_sealed_clock_sources(data_root)
+    return report.get("last_wall_time")
+
+
+def inspect_sealed_clock_sources(data_root: str | Path | None) -> dict[str, Any]:
+    """Collect verified sealed times and any ignored tampered clock-seal files."""
+    result: dict[str, Any] = {
+        "last_wall_time": None,
+        "seal_tamper": None,
+        "ignored_unverified": [],
+    }
+    if data_root is None:
+        return result
     root = Path(data_root)
     latest: datetime | None = None
     latest_text: str | None = None
@@ -151,14 +243,12 @@ def read_last_sealed_wall_time(data_root: str | Path | None) -> str | None:
             latest = parsed
             latest_text = parsed.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
-    seal_path = root / CLOCK_SEAL_NAME
-    if seal_path.is_file():
-        try:
-            payload = json.loads(seal_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            payload = {}
-        if isinstance(payload, dict):
-            consider(str(payload.get("last_wall_time") or ""))
+    seal, tamper = authenticate_clock_seal(root)
+    if tamper:
+        result["seal_tamper"] = tamper
+        result["ignored_unverified"].append(CLOCK_SEAL_NAME)
+    elif isinstance(seal, dict):
+        consider(str(seal.get("last_wall_time") or ""))
 
     if root.is_dir():
         for part in sorted(root.iterdir()):
@@ -168,26 +258,22 @@ def read_last_sealed_wall_time(data_root: str | Path | None) -> str | None:
                 path = part / name
                 if not path.is_file():
                     continue
-                try:
-                    document = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
+                stamps = _verified_signed_timestamps(path)
+                if not stamps:
+                    result["ignored_unverified"].append(str(path.relative_to(root)))
                     continue
-                payload = document.get("payload") if isinstance(document, dict) else None
-                if not isinstance(payload, dict):
-                    continue
-                consider(str(payload.get("closed_at") or ""))
-                consider(str(payload.get("opened_at") or ""))
-                for record in payload.get("audit_log") or []:
-                    if isinstance(record, dict):
-                        consider(str(record.get("recorded_at") or ""))
-    return latest_text
+                for stamp in stamps:
+                    consider(stamp)
+    result["last_wall_time"] = latest_text
+    return result
 
 
 def inspect_clock(data_root: str | Path | None = None) -> dict[str, Any]:
     """Compare the current wall clock with the build floor and last sealed time."""
     now = wall_now()
     now_iso = now.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-    last_sealed = read_last_sealed_wall_time(data_root)
+    sources = inspect_sealed_clock_sources(data_root)
+    last_sealed = sources.get("last_wall_time")
     last_dt = parse_iso(last_sealed)
     floor = sanity_floor()
     ceiling = sanity_ceiling()
@@ -225,6 +311,8 @@ def inspect_clock(data_root: str | Path | None = None) -> dict[str, Any]:
         "timezone": local_timezone_label(),
         "monotonic_ns": monotonic_ns(),
         "last_sealed_wall_time": last_sealed,
+        "seal_tamper": sources.get("seal_tamper"),
+        "ignored_unverified": sources.get("ignored_unverified") or [],
         "sanity_floor": floor.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "sanity_ceiling": ceiling.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "anomalies": anomalies,

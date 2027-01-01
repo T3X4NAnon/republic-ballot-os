@@ -21,8 +21,8 @@ from crypto.sealed_audit import (
     custody_filename,
     inspect_custody_record,
     load_custody_record,
+    public_commitment_allowlist_ok,
     public_payload_leaks_custody,
-    verify_commitment_against_custody,
 )
 from crypto.pq_sign import (
     ALGORITHM,
@@ -584,6 +584,7 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "clock_adjusted",
         "CLOCK_REGRESSION",
         "CLOCK_OUT_OF_WINDOW",
+        "CLOCK_SEAL_TAMPER",
         "clock_review_confirmed",
         "clock_confirmed",
         "MONOTONIC_CLOCK_FAULT",
@@ -691,8 +692,12 @@ def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
         if record.get("event") == "closing_signoff":
             closing_hash = body.get("commitment_sha3_256")
     opening = commitments.get("opening") if isinstance(commitments, dict) else None
+    opening_allow_ok, _opening_allow_detail = public_commitment_allowlist_ok(
+        opening if isinstance(opening, dict) else None
+    )
     opening_ok = (
-        isinstance(opening, dict)
+        opening_allow_ok
+        and isinstance(opening, dict)
         and opening.get("kind") == "opening"
         and opening.get("commitment_sha3_256")
         and opening.get("commitment_sha3_256")
@@ -705,8 +710,12 @@ def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
     )
     if "closing_signoff" in events or payload.get("tally_locked"):
         closing = commitments.get("closing") if isinstance(commitments, dict) else None
+        closing_allow_ok, _closing_allow_detail = public_commitment_allowlist_ok(
+            closing if isinstance(closing, dict) else None
+        )
         closing_ok = (
-            isinstance(closing, dict)
+            closing_allow_ok
+            and isinstance(closing, dict)
             and closing.get("kind") == "closing"
             and closing.get("commitment_sha3_256")
             and closing.get("commitment_sha3_256")
@@ -750,14 +759,13 @@ def inspect_bundle_poll_workers(
             continue
         custody_path = root / custody_filename(kind)
         if not custody_path.is_file() and root.is_dir():
-            nested = list(root.glob(f"part_*/{CUSTODY_DIR_NAME}/{custody_filename(kind)}"))
+            nested = sorted(root.glob(f"part_*/{CUSTODY_DIR_NAME}/{custody_filename(kind)}"))
+            if len(nested) > 1:
+                raise ValueError(f"ambiguous custody files for {kind}: {[str(path) for path in nested]}")
             if nested:
-                custody_path = nested[-1]
+                custody_path = nested[0]
         custody = load_custody_record(custody_path)
         result[kind] = inspect_custody_record(public, custody, expected_kind=kind)
-        ok, detail = verify_commitment_against_custody(public, custody, expected_kind=kind)
-        if not ok:
-            raise ValueError(detail)
     if not result:
         raise ValueError("no poll-worker custody records were recovered")
     return result

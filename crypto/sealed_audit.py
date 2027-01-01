@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import secrets
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,8 @@ CUSTODY_FORMAT = "republic-ballot-os-poll-worker-custody"
 CUSTODY_DIR_NAME = "custody"
 CUSTODY_FILE_MODE = 0o600
 COMMITMENT_HASH_NAME = "SHA3-256"
+PUBLIC_COMMITMENT_FIELDS = frozenset({"format", "hash", "kind", "commitment_sha3_256"})
+PUBLIC_COMMITMENT_REQUIRED = frozenset({"format", "kind", "commitment_sha3_256"})
 
 
 class SealedAuditError(ValueError):
@@ -37,8 +40,8 @@ def worker_record(
         raise SealedAuditError(f"unsupported custody record kind: {kind}")
     return {
         "kind": kind,
-        "worker_1_full_name": worker_1_full_name,
-        "worker_2_full_name": worker_2_full_name,
+        "worker_1_full_name": unicodedata.normalize("NFC", worker_1_full_name),
+        "worker_2_full_name": unicodedata.normalize("NFC", worker_2_full_name),
         **(extra or {}),
     }
 
@@ -169,14 +172,37 @@ def _walk_keys(value: Any) -> list[str]:
     return found
 
 
+def public_commitment_allowlist_ok(commitment: dict[str, Any] | None) -> tuple[bool, str]:
+    """Accept only the public commitment fields that may appear in a bundle."""
+    if not isinstance(commitment, dict):
+        return False, "public poll-worker commitment is missing"
+    extra = set(commitment) - PUBLIC_COMMITMENT_FIELDS
+    if extra:
+        return False, f"public commitment contains unexpected fields: {sorted(extra)}"
+    missing = PUBLIC_COMMITMENT_REQUIRED - set(commitment)
+    if missing:
+        return False, f"public commitment is missing fields: {sorted(missing)}"
+    return True, "public commitment fields are allowlisted"
+
+
 def public_payload_leaks_custody(payload: dict[str, Any]) -> str | None:
     """Return a leak description if a public payload contains custody secrets."""
+    commitments = payload.get("poll_worker_commitments")
+    if isinstance(commitments, dict):
+        extra_kinds = set(commitments) - {"opening", "closing", "clock_review"}
+        if extra_kinds:
+            return f"unexpected commitment kinds: {sorted(extra_kinds)}"
+        for kind, block in commitments.items():
+            ok, detail = public_commitment_allowlist_ok(block if isinstance(block, dict) else None)
+            if not ok:
+                return f"{kind}: {detail}"
     forbidden = {
         "key_hex",
         "salt_hex",
         "worker_1_full_name",
         "worker_2_full_name",
         "ciphertext_hex",
+        "record",
     }
     for key in _walk_keys(payload):
         if key in forbidden:

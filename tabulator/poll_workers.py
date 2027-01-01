@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
+import unicodedata
 
-FULL_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z .'-]{1,78}[A-Za-z.]$")
+ALLOWED_NAME_PUNCTUATION = {" ", "-", "'", "’", "."}
 
 
 class PollWorkerError(ValueError):
@@ -12,7 +12,22 @@ class PollWorkerError(ValueError):
 
 
 def normalize_full_name(value: str | None) -> str:
-    return " ".join(str(value or "").split())
+    text = unicodedata.normalize("NFC", str(value or ""))
+    return " ".join(text.split())
+
+
+def _name_characters_ok(name: str) -> bool:
+    if not name:
+        return False
+    if not name[0].isalpha() or not (name[-1].isalpha() or name[-1] == "."):
+        return False
+    for char in name:
+        if char in ALLOWED_NAME_PUNCTUATION:
+            continue
+        if char.isalpha():
+            continue
+        return False
+    return True
 
 
 def validate_full_name(value: str | None, *, label: str) -> str:
@@ -22,7 +37,11 @@ def validate_full_name(value: str | None, *, label: str) -> str:
     parts = name.split(" ")
     if len(parts) < 2:
         raise PollWorkerError(f"{label} must enter a first name and a last name")
-    if not FULL_NAME_PATTERN.match(name):
+    if any(char.isdigit() or unicodedata.category(char).startswith("C") for char in name):
+        raise PollWorkerError(
+            f"{label} must use letters, spaces, hyphens, apostrophes, or periods only"
+        )
+    if not _name_characters_ok(name):
         raise PollWorkerError(
             f"{label} must use letters, spaces, hyphens, apostrophes, or periods only"
         )

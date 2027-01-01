@@ -41,9 +41,12 @@ from crypto.verify_bundle import (
 )
 from tabulator.ballot_spec import load_ballot_spec
 from tabulator.clock import (
+    CLOCK_SEAL_FORMAT,
     CLOCK_SEAL_NAME,
     apply_system_clock,
+    clock_seal_mac,
     inspect_clock,
+    load_clock_seal_key,
     local_timezone,
     parse_iso,
     plain_language_datetime,
@@ -101,20 +104,61 @@ class StorageError(RuntimeError):
     """Raised when a durable RBO_DATA write fails and the ballot must not be accepted."""
 
 
+def _load_json_file(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _verified_closed_bundle(path: Path) -> dict[str, Any] | None:
+    document = _load_json_file(path)
+    if document is None:
+        return None
+    report = verify_bundle(document)
+    if not report.get("ok"):
+        return None
+    payload = document.get("payload") if isinstance(document.get("payload"), dict) else {}
+    if payload.get("tally_locked") is not True:
+        return None
+    return document
+
+
+def _lockfile_matches_bundle(lock_path: Path, bundle: dict[str, Any]) -> bool:
+    lock = _load_json_file(lock_path)
+    if lock is None:
+        return False
+    payload = bundle.get("payload") if isinstance(bundle.get("payload"), dict) else {}
+    return (
+        lock.get("election_id") == payload.get("election_id")
+        and lock.get("precinct_id") == payload.get("precinct_id")
+        and lock.get("payload_sha3_256") == bundle.get("payload_sha3_256")
+        and lock.get("signature_hex") == bundle.get("signature_hex")
+        and lock.get("public_key_fingerprint") == bundle.get("public_key_fingerprint")
+    )
+
+
 def disk_tally_locked(data_root: Path | None) -> bool:
-    """Return True when the USB election folder already holds a closed tally."""
+    """Return True only when a verified signed closing bundle locks the tally.
+
+    An unsigned or mismatched ``TALLY_LOCKED`` file cannot spoof lock state.
+    A verified closed bundle remains locked even if the companion lockfile is
+    missing or altered.
+    """
     if data_root is None or not data_root.exists():
         return False
-    if (data_root / "TALLY_LOCKED").is_file():
-        return True
-    for entry in data_root.iterdir():
+    verified: list[dict[str, Any]] = []
+    for entry in sorted(data_root.iterdir()):
         if not entry.is_dir():
             continue
-        if (entry / "TALLY_LOCKED").is_file():
-            return True
-        if (entry / "bundle.json").is_file() or (entry / "precinct_bundle.json").is_file():
-            return True
-    return False
+        for name in ("bundle.json", "precinct_bundle.json"):
+            path = entry / name
+            if path.is_file():
+                bundle = _verified_closed_bundle(path)
+                if bundle is not None:
+                    verified.append(bundle)
+    return bool(verified)
 
 
 class PrecinctSession:
@@ -219,6 +263,14 @@ class PrecinctSession:
             },
         )
         self._log_clock_anomalies(report)
+        if report.get("seal_tamper"):
+            self.audit.record(
+                "CLOCK_SEAL_TAMPER",
+                {
+                    "detail": report.get("seal_tamper"),
+                    "ignored_unverified": report.get("ignored_unverified") or [],
+                },
+            )
         self._persist_clock_seal()
 
     def _anomaly_key(self, anomaly: dict[str, Any]) -> str:
@@ -289,15 +341,26 @@ class PrecinctSession:
         if previous_dt is not None and now_dt is not None and previous_dt > now_dt:
             last_wall_time = previous
         payload = {
+            "format": CLOCK_SEAL_FORMAT,
             "last_wall_time": last_wall_time,
             "last_monotonic_ns": self.clock_report.get("monotonic_ns"),
             "audit_head": self.audit.head,
         }
-        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
         try:
-            write_fsync(self.work_dir / CLOCK_SEAL_NAME, text)
+            roots = [self.work_dir]
             if self.data_root is not None:
-                write_fsync(self.data_root / CLOCK_SEAL_NAME, text)
+                roots.append(self.data_root)
+            for root in roots:
+                key = load_clock_seal_key(root, create=True)
+                if key is None:
+                    raise OSError("clock seal key is unavailable")
+                sealed = dict(payload)
+                sealed["mac_hex"] = clock_seal_mac(key, sealed)
+                write_fsync(
+                    root / CLOCK_SEAL_NAME,
+                    json.dumps(sealed, indent=2, sort_keys=True) + "\n",
+                    mode=0o600,
+                )
         except OSError as exc:
             raise StorageError(
                 "RBO_DATA storage error: the clock seal could not be saved. "
@@ -470,6 +533,9 @@ class PrecinctSession:
         hour: int,
         minute: int,
     ) -> dict[str, Any]:
+        if self.tally_locked or disk_tally_locked(self.data_root):
+            self.tally_locked = True
+            raise SessionError(TALLY_LOCKED_MESSAGE)
         if self.clock_confirmed:
             raise SessionError("the date and time are already confirmed")
         if self.state == "open":
@@ -845,10 +911,14 @@ class PrecinctSession:
         lock_text = (
             json.dumps(
                 {
+                    "format": "republic-ballot-os-tally-lock",
                     "locked_at": closed_at,
-                    "root_hash": bundle["payload_sha3_256"],
-                    "closing_confirmation_hash": closing_public["commitment_sha3_256"],
                     "election_id": self.spec["election_id"],
+                    "precinct_id": self.spec["precinct_id"],
+                    "payload_sha3_256": bundle["payload_sha3_256"],
+                    "signature_hex": bundle["signature_hex"],
+                    "public_key_fingerprint": bundle["public_key_fingerprint"],
+                    "closing_confirmation_hash": closing_public["commitment_sha3_256"],
                 },
                 indent=2,
                 sort_keys=True,

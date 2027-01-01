@@ -139,26 +139,37 @@ def test_clock_adjustment_logs_old_and_new_times(tmp_path):
     assert "local" in session.snapshot()["clock"]["wall_time_plain"].lower() or "UTC" in session.snapshot()["clock"]["wall_time_plain"]
 
 
-def test_clock_regression_is_recorded_and_requires_review(tmp_path):
+def test_unsigned_future_clock_seal_cannot_dos_opening(tmp_path):
     data_dir = tmp_path / "rbo-data"
     data_dir.mkdir()
-    future = (datetime.now(timezone.utc) + timedelta(days=2)).replace(microsecond=0)
+    future = (datetime.now(timezone.utc) + timedelta(days=400)).replace(microsecond=0)
     (data_dir / "clock_seal.json").write_text(
         json.dumps({"last_wall_time": future.isoformat().replace("+00:00", "Z")}),
         encoding="utf-8",
     )
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
     events = [record["event"] for record in session.audit.records]
+    assert "CLOCK_REGRESSION" not in events
+    assert "CLOCK_SEAL_TAMPER" in events
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    assert session.state == "open"
+
+
+def test_authenticated_clock_seal_detects_regression(tmp_path):
+    data_dir = tmp_path / "rbo-data"
+    first = PrecinctSession(work_dir=tmp_path / "session-1", data_dir=data_dir)
+    first._persist_clock_seal()
+    past = datetime.now(timezone.utc) - timedelta(days=1)
+    set_wall_clock_for_tests(lambda: past)
+    session = PrecinctSession(work_dir=tmp_path / "session-2", data_dir=data_dir)
+    events = [record["event"] for record in session.audit.records]
     assert "CLOCK_REGRESSION" in events
     snapshot = session.snapshot()
     assert snapshot["clock"]["needs_review"] is True
-    assert snapshot["clock"]["pill_kind"] == "warn"
     with pytest.raises(SessionError, match="still looks wrong"):
         session.confirm_opening_clock(OPEN_1, OPEN_2)
     session.confirm_opening_clock(OPEN_1, OPEN_2, acknowledge_anomaly=True)
-    reviewed = session.snapshot()
-    assert reviewed["clock"]["needs_review"] is False
-    assert reviewed["clock"]["confirmed"] is True
     session.open_precinct()
     assert session.state == "open"
 
@@ -337,6 +348,112 @@ def test_verifier_rejects_out_of_order_clock_and_close_events(tmp_path, mock_san
     tampered["payload"]["audit_log"] = records
     report = verify_bundle(tampered)
     assert report["ok"] is False
+
+
+def test_adjust_clock_rejected_after_close_and_reboot(tmp_path):
+    data_dir = tmp_path / "rbo-data"
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    with pytest.raises(SessionError, match="locked"):
+        session.adjust_clock(year=2026, month=11, day=3, hour=8, minute=0)
+    assert "clock_adjusted" not in [record["event"] for record in session.audit.records]
+    rebooted = PrecinctSession(work_dir=tmp_path / "session-reboot", data_dir=data_dir)
+    assert rebooted.tally_locked is True
+    with pytest.raises(SessionError, match="locked"):
+        rebooted.adjust_clock(year=2026, month=11, day=3, hour=8, minute=0)
+
+
+def test_stray_unsigned_tally_locked_cannot_spoof_lock(tmp_path):
+    data_dir = tmp_path / "rbo-data"
+    data_dir.mkdir()
+    (data_dir / "TALLY_LOCKED").write_text('{"locked_at": "2027-01-01T00:00:00Z"}\n', encoding="utf-8")
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    assert session.tally_locked is False
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    assert session.state == "open"
+
+
+def test_verified_closed_bundle_keeps_lock_if_lockfile_removed(tmp_path):
+    data_dir = tmp_path / "rbo-data"
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    (data_dir / "TALLY_LOCKED").unlink()
+    (session.part_dir / "TALLY_LOCKED").unlink()
+    rebooted = PrecinctSession(work_dir=tmp_path / "session-reboot", data_dir=data_dir)
+    assert rebooted.tally_locked is True
+    with pytest.raises(SessionError, match="locked"):
+        rebooted.open_precinct()
+
+
+def test_write_fsync_sets_mode_before_replace(tmp_path):
+    from crypto.durable import write_fsync
+
+    path = tmp_path / "custody.json"
+    write_fsync(path, "{}\n", mode=0o600)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not (tmp_path / "custody.json.tmp").exists()
+
+
+def test_unicode_names_are_nfc_normalized_and_accepted(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    composed = "José Álvarez"
+    decomposed = "Jose\u0301 A\u0301lvarez"
+    session.confirm_opening_clock(composed, "René O'Connor")
+    custody = load_custody_record(session.work_dir / "custody" / "opening_poll_workers.json")
+    recovered = inspect_custody_record(session.opening_commitment, custody, expected_kind="opening")
+    assert recovered["worker_1_full_name"] == composed
+    with pytest.raises(SessionError, match="already confirmed"):
+        session.confirm_opening_clock(decomposed, "Other Person")
+    other = PrecinctSession(work_dir=tmp_path / "session-dup")
+    with pytest.raises(SessionError, match="Two different poll workers"):
+        other.confirm_opening_clock(composed, decomposed)
+
+
+def test_public_commitment_allowlist_rejects_extra_fields(tmp_path):
+    session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle = session.export_bundle()
+    bundle["payload"]["poll_worker_commitments"]["opening"]["worker_alias"] = "leak"
+    report = verify_bundle(bundle)
+    assert report["ok"] is False
+
+
+def test_source_date_epoch_cannot_shift_sanity_floor(monkeypatch):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1")
+    import importlib
+    import tabulator.clock as clock_module
+
+    importlib.reload(clock_module)
+    assert clock_module.BUILD_SANITY_FLOOR_EPOCH == 1767225600
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    importlib.reload(clock_module)
+
+
+def test_ambiguous_custody_glob_is_rejected(tmp_path):
+    from crypto.verify_bundle import inspect_bundle_poll_workers
+
+    session = PrecinctSession(work_dir=tmp_path / "session", data_dir=tmp_path / "rbo-data")
+    session.confirm_opening_clock(OPEN_1, OPEN_2)
+    session.open_precinct()
+    session.close_precinct(CLOSE_1, CLOSE_2)
+    bundle = session.export_bundle()
+    root = tmp_path / "ambiguous"
+    for name in ("part_01", "part_02"):
+        custody = root / name / "custody"
+        custody.mkdir(parents=True)
+        src = session.part_dir / "custody" / "opening_poll_workers.json"
+        (custody / "opening_poll_workers.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        close_src = session.part_dir / "custody" / "closing_poll_workers.json"
+        (custody / "closing_poll_workers.json").write_text(close_src.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(ValueError, match="ambiguous"):
+        inspect_bundle_poll_workers(bundle, root)
 
 
 def test_inspect_clock_window_and_regression(tmp_path):

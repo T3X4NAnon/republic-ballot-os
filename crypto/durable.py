@@ -22,13 +22,20 @@ def write_fsync(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    with tmp.open("w", encoding=encoding) as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
+    create_mode = 0o600 if mode is not None else 0o644
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, create_mode)
+    try:
+        if mode is not None:
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding=encoding) as handle:
+            fd = -1
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        if fd >= 0:
+            os.close(fd)
     os.replace(tmp, target)
-    if mode is not None:
-        os.chmod(target, mode)
     _fsync_directory(target.parent)
     return target
 
