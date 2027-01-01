@@ -145,7 +145,7 @@ def test_bundle_audit_reports_broken_liboqs(session, monkeypatch, tmp_path, caps
     from crypto import verify_bundle as verifier
 
     session.open_precinct()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = session.export_bundle()
     path = tmp_path / "bundle.json"
     path.write_text(json.dumps(bundle), encoding="utf-8")
@@ -257,14 +257,16 @@ def test_session_wipes_key_on_close_and_reset(session, mock_sane_scanner):
     key = session.secret_key
     assert isinstance(key, bytearray) and any(key)
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     assert session.secret_key is None
     assert key == bytearray(len(key))
     assert verify_bundle(session.export_bundle(), allow_legacy=False)["ok"]
     session.reprint_tape("closing")
 
-    session.open_precinct()
-    key = session.secret_key
+    from tabulator.session import SessionError
+
+    with pytest.raises(SessionError, match="locked"):
+        session.open_precinct()
     session.reset()
     assert session.secret_key is None
     assert key == bytearray(len(key))
@@ -282,8 +284,8 @@ def test_failed_close_keeps_key_for_retry(session, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(session_module, "write_fsync", fail)
         with pytest.raises(session_module.StorageError):
-            session.close_precinct()
+            session.close_precinct("Sam Patel", "Casey Nguyen")
     assert session.secret_key is key and any(key)
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     assert session.secret_key is None
     assert key == bytearray(len(key))

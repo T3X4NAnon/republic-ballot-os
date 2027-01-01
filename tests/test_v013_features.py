@@ -303,6 +303,7 @@ def test_zero_tape_prints_os_hashes_and_real_election_requires_rbo_data(tmp_path
     )
     sess_no_data.data_root = None
     assert sess_no_data.require_data is True
+    sess_no_data.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     with pytest.raises(StorageError):
         sess_no_data.open_precinct()
 
@@ -314,6 +315,7 @@ def test_zero_tape_prints_os_hashes_and_real_election_requires_rbo_data(tmp_path
         data_dir=data_dir,
         os_verification_path=status_file,
     )
+    sess_ok.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     snap = sess_ok.open_precinct()
     assert snap["storage_mode"] == "persistent"
     assert "OS SQUASHFS HASH VERIFICATION" in snap["zero_tape"]
@@ -322,7 +324,7 @@ def test_zero_tape_prints_os_hashes_and_real_election_requires_rbo_data(tmp_path
     assert sha3_hex in snap["zero_tape"]
 
     # Closing bundle includes os_verification and passes offline verify_bundle
-    sess_ok.close_precinct()
+    sess_ok.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = sess_ok.export_bundle()
     assert bundle["payload"]["os_verification"]["computed_sha256"] == sha256_hex
     assert verify_bundle(bundle)["ok"] is True
@@ -332,9 +334,10 @@ def test_zero_tape_prints_os_hashes_and_real_election_requires_rbo_data(tmp_path
     sess_bad = PrecinctSession(
         spec_path=real_spec_path,
         work_dir=tmp_path / "work3",
-        data_dir=data_dir,
+        data_dir=tmp_path / "rbo_data_bad",
         os_verification_path=status_file,
     )
+    sess_bad.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     with pytest.raises(SessionError):
         sess_bad.open_precinct()
 

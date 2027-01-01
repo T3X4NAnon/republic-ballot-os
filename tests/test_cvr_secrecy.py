@@ -10,7 +10,7 @@ def test_exported_bundle_cvrs_are_shuffled_and_omit_scan_order(session, mock_san
     session.open_precinct()
     for _ in range(6):
         session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = session.export_bundle()
     cvrs = bundle["payload"]["cvrs"]
     assert len(cvrs) == 6
@@ -55,7 +55,7 @@ def test_shuffle_uses_system_random(monkeypatch):
 def test_verifier_rejects_restored_scan_order_fields(session, mock_sane_scanner):
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = deepcopy(session.export_bundle())
     bundle["payload"]["cvrs"][0]["prev_hash"] = "0" * 64
     bundle["payload"]["cvrs"][0]["seq"] = 0
@@ -68,6 +68,7 @@ def test_verifier_rejects_restored_scan_order_fields(session, mock_sane_scanner)
 def test_state_json_and_data_dir_omit_scan_order_and_ballot_timestamps(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     for _ in range(3):
         session.scan_ballot()
@@ -90,8 +91,11 @@ def test_state_json_and_data_dir_omit_scan_order_and_ballot_timestamps(tmp_path,
     assert "B-0001" not in disk_blob
     assert "ballot_scanned" not in disk_blob
     events = [record["event"] for record in session.audit.records]
-    assert events == ["precinct_open", "zero_tape_printed"]
-    session.close_precinct()
+    assert "precinct_open" in events
+    assert "zero_tape_printed" in events
+    assert "clock_confirmed" in events
+    assert "ballot_scanned" not in events
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = json.loads((data_dir / "part_01" / "bundle.json").read_text(encoding="utf-8"))
     close_events = [record["event"] for record in bundle["payload"]["audit_log"]]
     assert "ballot_scanned" not in close_events

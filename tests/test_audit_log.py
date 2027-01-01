@@ -8,6 +8,10 @@ def test_audit_log_chains_and_verifies():
     second = log.record("zero_tape_printed", {"public_key_fingerprint": "abc"})
     assert first["prev_hash"] == GENESIS_HASH
     assert second["prev_hash"] == first["hash"]
+    assert first["seq"] == 0
+    assert second["seq"] == 1
+    assert isinstance(first["monotonic_ns"], int)
+    assert second["monotonic_ns"] > first["monotonic_ns"]
     ok, detail = log.verify()
     assert ok, detail
     assert log.head == second["hash"]

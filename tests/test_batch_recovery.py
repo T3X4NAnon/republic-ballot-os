@@ -9,6 +9,7 @@ from tabulator.session import PrecinctSession
 def test_per_ballot_state_and_multipart_recovery(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     part1 = PrecinctSession(work_dir=tmp_path / "session-1", data_dir=data_dir)
+    part1.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     part1.open_precinct()
     fingerprint_1 = part1.snapshot()["public_key_fingerprint"]
     secret_hex = encode_hex(part1.secret_key)
@@ -34,6 +35,7 @@ def test_per_ballot_state_and_multipart_recovery(tmp_path, mock_sane_scanner):
     assert snapshot["prior_parts_ok"] is True
 
     part2 = PrecinctSession(work_dir=tmp_path / "session-2", data_dir=data_dir)
+    part2.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     part2.open_precinct()
     fingerprint_2 = part2.snapshot()["public_key_fingerprint"]
     assert fingerprint_2 != fingerprint_1
@@ -41,7 +43,7 @@ def test_per_ballot_state_and_multipart_recovery(tmp_path, mock_sane_scanner):
     assert part2.snapshot()["prior_parts_recovered"] == 3
     for _ in range(2):
         part2.scan_ballot()
-    part2.close_precinct()
+    part2.close_precinct("Sam Patel", "Casey Nguyen")
     assert (data_dir / "part_02" / "bundle.json").exists()
     assert not (data_dir / "part_02" / "state.json").exists()
     assert (data_dir / "part_01" / "state.json").exists()
@@ -61,7 +63,7 @@ def test_per_ballot_state_and_multipart_recovery(tmp_path, mock_sane_scanner):
 def test_single_session_bundle_still_verifies(session, mock_sane_scanner, tmp_path):
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     path = session.work_dir / "precinct_bundle.json"
     report = verify_path(path)
     assert report["ok"], report
@@ -72,10 +74,11 @@ def test_single_session_bundle_still_verifies(session, mock_sane_scanner, tmp_pa
 def test_secret_key_never_written_to_data_dir(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     secret_hex = encode_hex(session.secret_key)
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     for path in Path(data_dir).rglob("*"):
         if path.is_file():
             assert secret_hex not in path.read_text(encoding="utf-8", errors="ignore")
@@ -85,6 +88,7 @@ def test_legacy_batch_checkpoints_still_verify(tmp_path, mock_sane_scanner):
     """Legacy batch_NNNN.json parts remain verifiable without weakening checks."""
     data_dir = tmp_path / "legacy"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
     session.scan_ballot()

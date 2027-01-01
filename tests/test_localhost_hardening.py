@@ -54,7 +54,8 @@ def test_index_injects_token_without_text_input():
     home = client.get("/")
     assert home.status_code == 200
     assert KIOSK_TOKEN in home.text
-    assert "<input" not in home.text
+    assert 'id="open-worker-1"' in home.text
+    assert "criminal prosecution" in home.text
 
 
 def test_cross_site_fetch_and_foreign_origin_are_rejected():

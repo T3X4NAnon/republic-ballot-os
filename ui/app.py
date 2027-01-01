@@ -48,6 +48,25 @@ class UsbAlertAckRequest(BaseModel):
     event_id: str | None = None
 
 
+class ClockConfirmRequest(BaseModel):
+    worker_1: str
+    worker_2: str
+    acknowledge_anomaly: bool = False
+
+
+class ClockAdjustRequest(BaseModel):
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+
+
+class CloseRequest(BaseModel):
+    worker_1: str
+    worker_2: str
+
+
 def ingest_usb_events() -> None:
     """Pull USB watcher events into the open precinct audit log."""
     usb_guard.poll()
@@ -132,6 +151,44 @@ def api_status() -> dict[str, Any]:
         "usb_alert": usb_guard.active_alert() if usb_guard.enabled else None,
         "usb_guard": usb_guard.status(),
     }
+
+
+@app.post("/api/clock/confirm")
+def api_clock_confirm(body: ClockConfirmRequest) -> dict[str, Any]:
+    try:
+        return session.confirm_opening_clock(
+            body.worker_1,
+            body.worker_2,
+            acknowledge_anomaly=body.acknowledge_anomaly,
+        )
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+
+@app.post("/api/clock/override")
+def api_clock_override(body: ClockConfirmRequest) -> dict[str, Any]:
+    try:
+        return session.acknowledge_clock_override(body.worker_1, body.worker_2)
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=507, detail=str(exc)) from exc
+
+
+@app.post("/api/clock/adjust")
+def api_clock_adjust(body: ClockAdjustRequest) -> dict[str, Any]:
+    try:
+        return session.adjust_clock(
+            year=body.year,
+            month=body.month,
+            day=body.day,
+            hour=body.hour,
+            minute=body.minute,
+        )
+    except SessionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/open")
@@ -224,10 +281,10 @@ def api_tape() -> dict[str, Any]:
 
 
 @app.post("/api/close")
-def api_close() -> dict[str, Any]:
+def api_close(body: CloseRequest) -> dict[str, Any]:
     ingest_usb_events()
     try:
-        return session.close_precinct()
+        return session.close_precinct(body.worker_1, body.worker_2)
     except SessionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except StorageError as exc:

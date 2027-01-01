@@ -16,7 +16,7 @@ def test_end_to_end_tabulation_and_signed_bundle(session, mock_sane_scanner):
     for _ in range(6):
         session.scan_ballot()
 
-    snapshot = session.close_precinct()
+    snapshot = session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = session.export_bundle()
     report = verify_bundle(bundle)
     assert report["ok"], report
@@ -35,7 +35,9 @@ def test_end_to_end_tabulation_and_signed_bundle(session, mock_sane_scanner):
     assert fingerprint in session.closing_tape
     events = [record["event"] for record in bundle["payload"]["audit_log"]]
     assert "ballot_scanned" not in events
-    assert events[0] == "precinct_open"
+    assert "clock_confirmed" in events
+    assert "precinct_open" in events
+    assert events.index("clock_confirmed") < events.index("precinct_open")
     assert "zero_tape_printed" in events
     assert events[-1] == "precinct_close"
 
@@ -57,7 +59,7 @@ def test_scan_without_sane_hardware_fails_closed(session):
 def test_tampered_bundle_fails_verification(session, mock_sane_scanner):
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = deepcopy(session.export_bundle())
     bundle["payload"]["tally"]["ballots_cast"] = 99
     report = verify_bundle(bundle)
@@ -69,7 +71,7 @@ def test_tampered_bundle_fails_verification(session, mock_sane_scanner):
 def test_tampered_cvr_fails_verification(session, mock_sane_scanner):
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = deepcopy(session.export_bundle())
     bundle["payload"]["cvrs"][0]["cvr"]["contests"]["commissioner"]["selections"] = ["commissioner-c"]
     report = verify_bundle(bundle)
@@ -96,7 +98,7 @@ def test_generated_ballot_matches_declared_marks(spec, tmp_path):
 def test_bundle_rejects_algorithm_downgrade_and_signature_stripping(session, mock_sane_scanner):
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     base = session.export_bundle()
 
     # Verify CNSA 2.0 ML-DSA-87 metadata on clean bundle
@@ -153,7 +155,7 @@ def test_legacy_mldsa65_bundle_verifies_with_legacy_indicator(session, mock_sane
 
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     legacy_bundle = deepcopy(session.export_bundle())
 
     pub65, sec65 = generate_keypair(algorithm=LEGACY_ALGORITHM)
@@ -198,7 +200,7 @@ def test_cnsa2_policy_gate_for_legacy_and_current_records(session, mock_sane_sca
 
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     base = session.export_bundle()
 
     formats = [

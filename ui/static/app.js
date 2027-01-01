@@ -1,5 +1,7 @@
 const state = {
   session: null,
+  activeNameField: null,
+  clockFieldsFilled: false,
 };
 
 const THEME_KEY = "rbo-kiosk-theme";
@@ -125,7 +127,11 @@ function renderStatus(payload) {
   if (meta) {
     meta.textContent = session.election_name + " · " + session.precinct_id + " · " + session.precinct_name;
   }
-  setPill("session-pill", (session.state === "open" ? "Precinct: open" : "Precinct: not open yet — open precinct below to start"), session.state === "open" ? "ok" : "warn");
+  if (session.tally_locked) {
+    setPill("session-pill", "Precinct: closed — today's tally is locked", "ok");
+  } else {
+    setPill("session-pill", (session.state === "open" ? "Precinct: open" : "Precinct: not open yet — open precinct below to start"), session.state === "open" ? "ok" : "warn");
+  }
   if (session.rbo_data_active) {
     setPill("storage-pill", "USB save space: ready (saves to this USB)", "ok");
   } else if (session.require_rbo_data) {
@@ -133,9 +139,18 @@ function renderStatus(payload) {
   } else {
     setPill("storage-pill", "USB save space: not ready — running in practice mode (re-flash or check USB)", "warn");
   }
+  const clock = session.clock || {};
+  setPill("clock-pill", clock.pill || "Clock check needed: two poll workers must confirm the date and time before scanning is allowed.", clock.pill_kind || "warn");
+  renderClockPanel(session, clock);
   const openBtn = document.getElementById("open-btn");
   if (openBtn) {
-    openBtn.disabled = Boolean((session.require_rbo_data && !session.rbo_data_active) || !osVer.ok);
+    openBtn.disabled = Boolean(
+      (session.require_rbo_data && !session.rbo_data_active) ||
+      !osVer.ok ||
+      !clock.confirmed ||
+      clock.needs_review ||
+      session.tally_locked
+    );
   }
   if (session.rbo_data_active) {
     const recovered = session.prior_parts_recovered == null ? 0 : session.prior_parts_recovered;
@@ -156,8 +171,12 @@ function renderStatus(payload) {
   } else {
     setPill("fingerprint-pill", "Signing key: waiting for precinct to open", "warn");
   }
-  document.getElementById("scan-sane-btn").disabled = session.state !== "open";
-  document.getElementById("close-btn").disabled = session.state !== "open";
+  document.getElementById("scan-sane-btn").disabled = session.state !== "open" || Boolean(session.tally_locked);
+  updateSignoffButtons();
+  const closingSignoff = document.getElementById("closing-signoff");
+  if (closingSignoff) {
+    closingSignoff.hidden = session.state !== "open" || Boolean(session.tally_locked);
+  }
   document.getElementById("verify-btn").disabled = !session.has_bundle;
   document.getElementById("export-btn").hidden = !session.has_bundle;
   showPrintStatus("zero-tape-print", session.zero_tape_print, "Zero tape");
@@ -322,6 +341,192 @@ async function refresh() {
   renderStatus(await api("/api/status"));
 }
 
+function fillClockFields(clock) {
+  if (state.clockFieldsFilled || !clock) return;
+  const local = clock.wall_time_local || {};
+  const values = {
+    "clock-year": local.year,
+    "clock-month": local.month,
+    "clock-day": local.day,
+    "clock-hour": local.hour,
+    "clock-minute": local.minute,
+  };
+  for (const [id, value] of Object.entries(values)) {
+    const field = document.getElementById(id);
+    if (field && !field.value && value != null) field.value = String(value).padStart(id === "clock-year" ? 4 : 2, "0");
+  }
+  state.clockFieldsFilled = true;
+}
+
+function renderClockPanel(session, clock) {
+  const plain = document.getElementById("clock-plain");
+  if (plain) {
+    plain.textContent = clock.wall_time_plain || "Reading the computer clock…";
+  }
+  fillClockFields(clock);
+  const warning = document.getElementById("clock-warning");
+  if (warning) {
+    warning.hidden = !clock.needs_review;
+  }
+  const panel = document.getElementById("clock-panel");
+  const confirmBtn = document.getElementById("clock-confirm-btn");
+  const adjustBox = document.getElementById("clock-adjust");
+  const status = document.getElementById("clock-confirm-status");
+  const nameGrid = document.querySelector("#clock-panel .name-grid");
+  const notice = document.getElementById("opening-signoff-notice");
+  const keyboard = document.getElementById("name-keyboard");
+  const overrideBox = document.getElementById("clock-override");
+  if (overrideBox) overrideBox.hidden = !clock.needs_review;
+  if (clock.confirmed && !clock.needs_review) {
+    if (confirmBtn) confirmBtn.hidden = true;
+    if (adjustBox) adjustBox.hidden = true;
+    if (nameGrid) nameGrid.hidden = true;
+    if (notice) notice.hidden = session.state === "open" || session.tally_locked;
+    if (keyboard) keyboard.hidden = Boolean(session.tally_locked);
+    clearNameFields(["open-worker-1", "open-worker-2"]);
+    if (status) {
+      status.hidden = false;
+      status.className = "print-status ok";
+      status.textContent = "Date and time confirmed by two poll workers. Their names are sealed and are not shown on this screen.";
+    }
+    if (panel) {
+      panel.hidden = Boolean(session.tally_locked);
+    }
+  } else {
+    if (panel) panel.hidden = false;
+    if (confirmBtn) confirmBtn.hidden = false;
+    if (adjustBox) adjustBox.hidden = false;
+    if (nameGrid) nameGrid.hidden = false;
+    if (notice) notice.hidden = false;
+    if (keyboard) keyboard.hidden = false;
+    if (status) status.hidden = true;
+  }
+}
+
+function clearNameFields(ids) {
+  for (const id of ids) {
+    const field = document.getElementById(id);
+    if (field) field.value = "";
+  }
+}
+
+function namesReady(firstId, secondId) {
+  const first = document.getElementById(firstId);
+  const second = document.getElementById(secondId);
+  return Boolean(first && second && first.value.trim() && second.value.trim());
+}
+
+function updateSignoffButtons() {
+  const session = state.session || {};
+  const confirmBtn = document.getElementById("clock-confirm-btn");
+  const closeBtn = document.getElementById("close-btn");
+  if (confirmBtn && !confirmBtn.hidden) {
+    confirmBtn.disabled = !namesReady("open-worker-1", "open-worker-2");
+  }
+  if (closeBtn) {
+    closeBtn.disabled = session.state !== "open" || Boolean(session.tally_locked) || !namesReady("close-worker-1", "close-worker-2");
+  }
+}
+
+function setupNameKeyboard() {
+  const root = document.getElementById("name-keyboard-keys");
+  if (!root) return;
+  const keys = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-' ".split("").concat(["Space", "Backspace"]);
+  root.replaceChildren();
+  for (const key of keys) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = key === " " ? "Space" : key;
+    button.addEventListener("click", () => typeIntoActiveField(key === "Space" ? " " : key));
+    root.appendChild(button);
+  }
+  for (const id of ["open-worker-1", "open-worker-2", "close-worker-1", "close-worker-2", "override-worker-1", "override-worker-2", "clock-year", "clock-month", "clock-day", "clock-hour", "clock-minute"]) {
+    const field = document.getElementById(id);
+    if (!field) continue;
+    field.addEventListener("focus", () => {
+      state.activeNameField = field;
+    });
+    field.addEventListener("input", updateSignoffButtons);
+  }
+}
+
+function typeIntoActiveField(key) {
+  const field = state.activeNameField;
+  if (!field || field.disabled) return;
+  if (key === "Backspace") {
+    field.value = field.value.slice(0, -1);
+    updateSignoffButtons();
+    return;
+  }
+  if (field.classList.contains("name-input")) {
+    if (field.value.length >= 80) return;
+    field.value += key === " " ? " " : key;
+    updateSignoffButtons();
+    return;
+  }
+  if (/^[0-9]$/.test(key) && field.value.length < Number(field.getAttribute("maxlength") || 4)) {
+    field.value += key;
+  }
+}
+
+setupNameKeyboard();
+
+document.getElementById("clock-adjust-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/clock/adjust", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        year: Number(document.getElementById("clock-year").value),
+        month: Number(document.getElementById("clock-month").value),
+        day: Number(document.getElementById("clock-day").value),
+        hour: Number(document.getElementById("clock-hour").value),
+        minute: Number(document.getElementById("clock-minute").value),
+      }),
+    });
+    state.clockFieldsFilled = false;
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+document.getElementById("clock-override-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/clock/override", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        worker_1: document.getElementById("override-worker-1").value,
+        worker_2: document.getElementById("override-worker-2").value,
+      }),
+    });
+    clearNameFields(["override-worker-1", "override-worker-2"]);
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+document.getElementById("clock-confirm-btn").addEventListener("click", async () => {
+  try {
+    await api("/api/clock/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        worker_1: document.getElementById("open-worker-1").value,
+        worker_2: document.getElementById("open-worker-2").value,
+        acknowledge_anomaly: false,
+      }),
+    });
+    clearNameFields(["open-worker-1", "open-worker-2"]);
+    await refresh();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
 document.getElementById("open-btn").addEventListener("click", async () => {
   try {
     await api("/api/open", { method: "POST" });
@@ -352,7 +557,15 @@ document.getElementById("scan-sane-btn").addEventListener("click", () => scan())
 
 document.getElementById("close-btn").addEventListener("click", async () => {
   try {
-    await api("/api/close", { method: "POST" });
+    await api("/api/close", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        worker_1: document.getElementById("close-worker-1").value,
+        worker_2: document.getElementById("close-worker-2").value,
+      }),
+    });
+    clearNameFields(["close-worker-1", "close-worker-2"]);
     await refresh();
   } catch (error) {
     alert(error.message);
