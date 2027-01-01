@@ -137,8 +137,20 @@ policy_check() {
     echo "MISSING user-select: none on kiosk controls" >&2
     failed=1
   fi
-  if grep -RInE '<input|id="osk"|keyboard-toggle|On-screen keyboard' "${ROOT}/ui"; then
-    echo "FORBIDDEN: kiosk UI must be tap-only with no text inputs or on-screen keyboard" >&2
+  if grep -RInE 'id="osk"|keyboard-toggle|On-screen keyboard' "${ROOT}/ui"; then
+    echo "FORBIDDEN: kiosk UI must not use a general on-screen keyboard overlay" >&2
+    failed=1
+  fi
+  if ! grep -q 'id="open-worker-1"' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'id="close-worker-1"' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'id="clock-confirm-btn"' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'opening-signoff-notice' "${ROOT}/ui/static/index.html" \
+    || ! grep -q 'closing-signoff-notice' "${ROOT}/ui/static/index.html"; then
+    echo "MISSING: kiosk UI must require two poll-worker full names at opening clock confirmation and closing tally lock" >&2
+    failed=1
+  fi
+  if grep -RInE 'worker_1_full_name|worker_2_full_name' "${ROOT}/ui/static/index.html" "${ROOT}/tabulator/printer.py"; then
+    echo "FORBIDDEN: public kiosk pages and tapes must not print poll-worker full names" >&2
     failed=1
   fi
 

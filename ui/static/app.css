@@ -57,6 +57,11 @@ button, .button, .theme-toggle, .size-btn, label, .secondary {
   -webkit-user-select: none;
 }
 
+input.name-input,
+.clock-grid input {
+  touch-action: manipulation;
+}
+
 html {
   font-size: 22px;
 }
@@ -166,6 +171,98 @@ h3 { font-size: 1.15rem; }
   color: #ffffff;
   min-height: 64px;
   font-size: 1.1rem;
+}
+
+.clock-warning {
+  width: min(1280px, calc(100% - 32px));
+  margin: 16px auto 0;
+  padding: 24px;
+  border: 6px solid var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.clock-warning h2,
+.clock-warning p {
+  color: var(--warn);
+}
+
+.clock-plain {
+  margin: 16px 0;
+  padding: 20px;
+  border: 4px solid var(--navy);
+  background: var(--tape);
+  color: var(--ink);
+  font-size: 1.6rem;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.legal-notice {
+  margin: 20px 0;
+  padding: 20px;
+  border: 4px solid var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.legal-notice h3,
+.legal-notice p {
+  color: var(--warn);
+}
+
+.legal-notice p {
+  margin: 0 0 12px;
+  font-weight: 700;
+}
+
+.clock-grid,
+.name-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.clock-grid label,
+.name-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+input.name-input,
+.clock-grid input {
+  min-height: 56px;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1.1rem;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.name-keyboard {
+  margin: 16px 0;
+  padding: 16px;
+  border: 2px solid var(--line);
+  background: var(--tape);
+}
+
+.name-keyboard-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.name-keyboard-keys button {
+  min-width: 56px;
+  min-height: 56px;
+  padding: 8px 12px;
 }
 
 .theme-toggle,

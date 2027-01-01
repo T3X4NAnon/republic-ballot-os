@@ -86,9 +86,11 @@ so the display stays awake through election day.
 
 Chromium launches with touch events enabled and pinch-zoom, overscroll
 navigation, error dialogs, and update checks turned off. The kiosk UI uses
-large touch targets and suppresses long-press context menus. The workflow is
-tap-only: election and precinct metadata come from the pre-loaded read-only
-election definition, so poll workers never type on the machine.
+large touch targets and suppresses long-press context menus. Election and
+precinct metadata come from the pre-loaded read-only election definition.
+Poll workers type only their full names when confirming the clock at opening
+and when locking the tally at closing. Those names are sealed in the audit
+record and are not printed on the public tapes.
 
 The default theme is a bright, high-contrast light theme. Poll workers can
 toggle Light / Dark and A- / A+ text size without leaving the tap-only flow.
@@ -132,20 +134,28 @@ open `http://127.0.0.1:8080/` can read the token from the page. See
 [SECURITY.md](SECURITY.md) for the local-kiosk threat model.
 
 1. Confirm the integrity, air-gap, and public-key fingerprint status strip.
-2. Tap **Open precinct and print zero tape**. Witnesses compare the full
+2. Read the on-screen date and time. Correct it on the same screen if needed.
+   Two poll workers enter their full names and confirm. Scanning stays locked
+   until that confirmation is sealed into the audit chain.
+3. Tap **Open precinct and print zero tape**. Witnesses compare the full
    ML-DSA-87 SHA3-256 fingerprint on the tape with the kiosk status strip.
-3. Attach a SANE USB scanner and tap **Scan paper ballot**. If no scanner is
+   The tape shows the validated date and time, handwritten initial and
+   signature lines, and no typed poll-worker names.
+4. Attach a SANE USB scanner and tap **Scan paper ballot**. If no scanner is
    present, the kiosk reports a hardware error and records no ballot.
    Driverless USB eSCL scanners appear after `ipp-usb` publishes a localhost
    endpoint; see [docs/HARDWARE.md](docs/HARDWARE.md).
-4. Inspect the OMR overlay.
-5. Close the precinct, download the signed bundle, and tap **Verify bundle**.
+5. Inspect the OMR overlay.
+6. At close, any two poll workers on duty enter their full names, lock the
+   day's tally, and print the closing tape. Download the signed bundle and
+   tap **Verify bundle**.
 
 The same verifier runs offline for a single bundle or a recovery directory:
 
 ```bash
 .venv/bin/python -m crypto.verify_bundle var/session/precinct_bundle.json
 .venv/bin/python -m crypto.verify_bundle /mnt/rbo-data
+.venv/bin/python -m crypto.verify_bundle --inspect-sealed-workers var/session/precinct_bundle.json
 ```
 
 Generate a printable test ballot for OMR development or a paper logic-and-accuracy
@@ -158,9 +168,13 @@ test. This helper is confined to `tests/` and is excluded from the live OS:
 ## Ballot secrecy
 
 The SHA3-256 hash-chained audit log records system and session events only:
-precinct open, zero tape printed, hardware or storage errors, unauthorized
-USB storage insertions, poll-worker USB alert acknowledgments, and precinct
-close. Per-ballot acceptance is not written as a timestamped audit event.
+boot clock checks, clock confirmation, precinct open, zero tape printed,
+hardware or storage errors, unauthorized USB storage insertions, poll-worker
+USB alert acknowledgments, closing sign-off, and precinct close. Each record
+includes a strictly increasing sequence number and a kernel monotonic
+timestamp. Per-ballot acceptance is not written as a timestamped audit event.
+Poll-worker full names stay in a sealed audit envelope whose hash is chained;
+the public tapes never print those names.
 
 Cast Vote Records are **not** stored or exported in scan order. Before each
 durable `part_XX/state.json` snapshot or the final bundle is hashed and

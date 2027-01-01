@@ -8,6 +8,7 @@ from tabulator.session import PrecinctSession, StorageError
 def test_every_ballot_is_durably_snapshotted(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     empty = json.loads((data_dir / "part_01" / "state.json").read_text(encoding="utf-8"))
     assert verify_state(empty)["ok"]
@@ -32,6 +33,7 @@ def test_every_ballot_is_durably_snapshotted(tmp_path, mock_sane_scanner):
 def test_write_fsync_failure_does_not_commit_ballot(tmp_path, mock_sane_scanner, monkeypatch):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
     assert len(session.ballots) == 1
@@ -58,6 +60,7 @@ def test_write_fsync_failure_does_not_commit_ballot(tmp_path, mock_sane_scanner,
 def test_tmp_files_are_ignored_and_corrupt_state_fails_closed(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
     part = data_dir / "part_01"
@@ -83,6 +86,7 @@ def test_tmp_files_are_ignored_and_corrupt_state_fails_closed(tmp_path, mock_san
 def test_tampered_state_signature_and_tally_fail_closed(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
     path = data_dir / "part_01" / "state.json"
@@ -96,9 +100,10 @@ def test_tampered_state_signature_and_tally_fail_closed(tmp_path, mock_sane_scan
 def test_close_writes_bundle_and_removes_state(tmp_path, mock_sane_scanner):
     data_dir = tmp_path / "rbo-data"
     session = PrecinctSession(work_dir=tmp_path / "session", data_dir=data_dir)
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     part = data_dir / "part_01"
     assert (part / "bundle.json").exists()
     assert not (part / "state.json").exists()

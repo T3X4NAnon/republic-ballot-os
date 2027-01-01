@@ -37,6 +37,11 @@
     <p id="usb-integrity-message"></p>
   </div>
 
+  <div id="clock-warning" class="clock-warning" hidden role="alert" aria-live="assertive">
+    <h2 id="clock-warning-title">The computer clock needs a review</h2>
+    <p id="clock-warning-message">The date or time on this machine looks wrong, or it was set backward. Two poll workers must check the date and time before polls can open.</p>
+  </div>
+
   <header class="topbar">
     <div>
       <p class="eyebrow">Republic Ballot OS v0.1.5</p>
@@ -48,6 +53,7 @@
       <div id="storage-pill" class="pill">Storage: checking…</div>
       <div id="airgap-pill" class="pill">Air-gap: checking…</div>
       <div id="session-pill" class="pill">Precinct: closed</div>
+      <div id="clock-pill" class="pill warn">Clock check needed: two poll workers must confirm the date and time before scanning is allowed.</div>
       <div id="fingerprint-pill" class="pill fingerprint-pill">Key fingerprint: not generated</div>
       <div id="recovery-pill" class="pill">Prior parts recovered: none</div>
       <button id="theme-toggle" class="theme-toggle" type="button" aria-pressed="false">Light / Dark</button>
@@ -60,18 +66,56 @@
   </header>
 
   <main>
+    <section class="panel" id="clock-panel">
+      <h2>1. Confirm the date and time</h2>
+      <p>Look at the date and time below. If they are wrong, change them on this screen. Do not use the computer setup menus. Two poll workers must then enter their full names and confirm.</p>
+      <p id="clock-plain" class="clock-plain">Reading the computer clock…</p>
+      <div class="clock-adjust" id="clock-adjust">
+        <p>If the date or time is wrong, type the correct numbers in these boxes, then tap Save the corrected date and time.</p>
+        <div class="clock-grid">
+          <label>Year <input id="clock-year" type="text" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+          <label>Month <input id="clock-month" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+          <label>Day <input id="clock-day" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+          <label>Hour <input id="clock-hour" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+          <label>Minute <input id="clock-minute" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+        </div>
+        <div class="actions">
+          <button id="clock-adjust-btn" class="secondary" type="button">Save the corrected date and time</button>
+        </div>
+      </div>
+      <div id="opening-signoff-notice" class="legal-notice">
+        <h3>Please read this before you type your name</h3>
+        <p>Your full name is sealed into this machine’s protected election record. It is not printed on the public Zero Tape, and it is not shown on this screen after you confirm. Your name is read only if an official election audit, recount, or legal investigation must inspect the sealed record.</p>
+        <p>Entering a false name, falsifying the date or time confirmation, or tampering with official election records is a serious offense. Election fraud and falsifying an official record can lead to criminal prosecution and penalties under applicable state and federal law.</p>
+      </div>
+      <div class="name-grid">
+        <label>Poll worker 1 full name
+          <input id="open-worker-1" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+        </label>
+        <label>Poll worker 2 full name
+          <input id="open-worker-2" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+        </label>
+      </div>
+      <div id="name-keyboard" class="name-keyboard" aria-label="Letter buttons for typing names">
+        <p>Tap letters to type a name. Tap a name box first.</p>
+        <div id="name-keyboard-keys" class="name-keyboard-keys"></div>
+      </div>
+      <button id="clock-confirm-btn" type="button">Confirm date and time</button>
+      <p id="clock-confirm-status" class="print-status" hidden></p>
+    </section>
+
     <section class="panel" id="open-panel">
-      <h2>1. Precinct opening / zero tape</h2>
+      <h2>2. Precinct opening / zero tape</h2>
       <p>Open the precinct to generate an ML-DSA-87 keypair, print the zero tape, and start the SHA3-256 audit chain. Witnesses must compare the public-key fingerprint on the tape with the status strip. All contest totals must read zero.</p>
       <p id="election-meta" class="election-meta">Loading the pre-loaded election definition…</p>
-      <button id="open-btn" type="button">Open precinct and print zero tape</button>
+      <button id="open-btn" type="button" disabled>Open precinct and print zero tape</button>
       <p id="zero-tape-print" class="print-status" hidden></p>
       <button id="reprint-zero-btn" type="button" hidden>Reprint zero tape</button>
       <pre id="zero-tape" class="tape" hidden></pre>
     </section>
 
     <section class="panel" id="scan-panel">
-      <h2>2. Ballot scan</h2>
+      <h2>3. Ballot scan</h2>
       <p>Scan a hand-marked paper ballot from the attached USB SANE scanner. If no scanner is detected, scanning stops with a hardware error. Marginal and overvote marks are flagged for bipartisan adjudication.</p>
       <div class="actions">
         <button id="scan-sane-btn" type="button" disabled>Scan paper ballot</button>
@@ -91,12 +135,28 @@
     </section>
 
     <section class="panel" id="tally-panel">
-      <h2>3. Live precinct tally and signed export</h2>
+      <h2>4. Live precinct tally and signed export</h2>
       <div id="tally-view" class="tally">Open the precinct to view contest totals.</div>
+      <div id="closing-signoff" hidden>
+        <div id="closing-signoff-notice" class="legal-notice">
+          <h3>Please read this before you type your name</h3>
+          <p>Your full name is sealed into this machine’s protected election record. It is not printed on the public Closing Tape, and it is not shown on this screen after you confirm. Your name is read only if an official election audit, recount, or legal investigation must inspect the sealed record.</p>
+          <p>The two poll workers who close the polls do not have to be the same people who opened the polls. Any two poll workers on duty at closing may sign off.</p>
+          <p>Entering a false name, falsifying the closing sign-off, or tampering with official election records is a serious offense. Election fraud and falsifying an official record can lead to criminal prosecution and penalties under applicable state and federal law.</p>
+        </div>
+        <div class="name-grid">
+          <label>Closing poll worker 1 full name
+            <input id="close-worker-1" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+          </label>
+          <label>Closing poll worker 2 full name
+            <input id="close-worker-2" class="name-input" type="text" maxlength="80" autocomplete="off" spellcheck="false">
+          </label>
+        </div>
+      </div>
       <p id="closing-tape-print" class="print-status" hidden></p>
       <pre id="closing-tape" class="tape" hidden></pre>
       <div class="actions">
-        <button id="close-btn" type="button" disabled>Close precinct and sign bundle</button>
+        <button id="close-btn" type="button" disabled>Close polls, lock the tally, and print the closing tape</button>
         <button id="export-btn" class="secondary" type="button" hidden>Download signed bundle</button>
         <button id="verify-btn" type="button" disabled>Verify bundle offline</button>
       </div>

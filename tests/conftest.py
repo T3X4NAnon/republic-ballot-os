@@ -18,6 +18,35 @@ from tabulator.scanner import SaneScanner
 from tabulator.session import PrecinctSession
 from ui.app import KIOSK_TOKEN, app, session as kiosk_session
 
+OPENING_WORKER_1 = "Morgan Ellis"
+OPENING_WORKER_2 = "Riley Chen"
+CLOSING_WORKER_1 = "Sam Patel"
+CLOSING_WORKER_2 = "Casey Nguyen"
+
+
+def confirm_opening(session: PrecinctSession) -> None:
+    if not session.clock_confirmed:
+        session.confirm_opening_clock(OPENING_WORKER_1, OPENING_WORKER_2)
+
+
+def close_with_workers(session: PrecinctSession):
+    return session.close_precinct(CLOSING_WORKER_1, CLOSING_WORKER_2)
+
+
+def confirm_kiosk_clock(client: TestClient) -> None:
+    response = client.post(
+        "/api/clock/confirm",
+        json={"worker_1": OPENING_WORKER_1, "worker_2": OPENING_WORKER_2},
+    )
+    assert response.status_code == 200, response.text
+
+
+def close_kiosk(client: TestClient):
+    return client.post(
+        "/api/close",
+        json={"worker_1": CLOSING_WORKER_1, "worker_2": CLOSING_WORKER_2},
+    )
+
 
 @pytest.fixture
 def spec():
@@ -26,7 +55,9 @@ def spec():
 
 @pytest.fixture
 def session(tmp_path):
-    return PrecinctSession(work_dir=tmp_path / "session")
+    item = PrecinctSession(work_dir=tmp_path / "session")
+    confirm_opening(item)
+    return item
 
 
 @pytest.fixture

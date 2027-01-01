@@ -18,7 +18,31 @@ def format_fingerprint(fingerprint: str) -> str:
     return " ".join(compact[index : index + 8] for index in range(0, len(compact), 8))
 
 
-def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_head: str, *, os_verification: dict[str, Any] | None = None) -> str:
+def poll_worker_signoff_lines() -> list[str]:
+    """Public tape sign-off blanks. Typed full names are never printed here."""
+    return [
+        "POLL WORKER SIGN-OFF",
+        "Two poll workers confirmed this tape on screen.",
+        "Their typed full names are sealed in the audit record",
+        "and are not printed on this public tape.",
+        "Each poll worker must initial and sign by hand:",
+        "",
+        "Poll Worker 1 Initials: ______  Signature: ________________",
+        "Poll Worker 2 Initials: ______  Signature: ________________",
+        "",
+    ]
+
+
+def opening_zero_tape(
+    spec: dict[str, Any],
+    public_key_fingerprint: str,
+    chain_head: str,
+    *,
+    os_verification: dict[str, Any] | None = None,
+    validated_at: str | None = None,
+    validated_at_plain: str | None = None,
+    opening_confirmation_hash: str | None = None,
+) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
         "REPUBLIC BALLOT OS  v0.1.5",
@@ -38,12 +62,18 @@ def opening_zero_tape(spec: dict[str, Any], public_key_fingerprint: str, chain_h
             "Ballots cast .............. 0",
             f"SHA3-256 chain head ....... {chain_head}",
             "",
+            "VALIDATED OPENING DATE AND TIME",
+            validated_at_plain or validated_at or utc_now(),
+            f"Validated timestamp ....... {validated_at or utc_now()}",
+            f"Opening confirmation hash . {opening_confirmation_hash or chain_head}",
+            "",
             "ML-DSA-87 PUBLIC KEY SHA3-256 FINGERPRINT",
             "Compare this value with the kiosk status strip.",
             grouped,
             public_key_fingerprint,
             "",
             *_os_verification_lines(os_verification),
+            *poll_worker_signoff_lines(),
             "Witness 1 signature: ____________________",
             "Witness 2 signature: ____________________",
             "Witness 1 fingerprint check: ____________",
@@ -72,6 +102,14 @@ def closing_tally_tape(
     public_key_fingerprint: str,
     chain_head: str,
     signature_fingerprint: str,
+    *,
+    opened_at: str | None = None,
+    closed_at: str | None = None,
+    opened_at_plain: str | None = None,
+    closed_at_plain: str | None = None,
+    opening_confirmation_hash: str | None = None,
+    closing_confirmation_hash: str | None = None,
+    root_hash: str | None = None,
 ) -> str:
     grouped = format_fingerprint(public_key_fingerprint)
     lines = [
@@ -80,6 +118,14 @@ def closing_tally_tape(
         f"Printed: {utc_now()}",
         f"Election: {spec['election_name']}",
         f"Precinct: {spec['precinct_id']}  {spec['precinct_name']}",
+        "-" * 42,
+        "VALIDATED OPENING AND CLOSING TIMES",
+        f"Opened: {opened_at_plain or opened_at or 'not recorded'}",
+        f"Closed: {closed_at_plain or closed_at or utc_now()}",
+        f"Opening timestamp ......... {opened_at or 'not recorded'}",
+        f"Closing timestamp ......... {closed_at or utc_now()}",
+        f"Opening confirmation hash . {opening_confirmation_hash or 'not recorded'}",
+        f"Closing confirmation hash . {closing_confirmation_hash or 'not recorded'}",
         "-" * 42,
     ]
     for contest in spec["contests"]:
@@ -98,6 +144,7 @@ def closing_tally_tape(
             f"Ballots accepted .......... {tally['ballots_accepted']}",
             f"Held for adjudication ..... {tally['ballots_adjudicate']}",
             f"SHA3-256 chain head ....... {chain_head}",
+            f"Root hash ................. {root_hash or chain_head}",
             "",
             "ML-DSA-87 PUBLIC KEY SHA3-256 FINGERPRINT",
             "Must match the opening zero tape and kiosk status strip.",
@@ -105,6 +152,7 @@ def closing_tally_tape(
             public_key_fingerprint,
             f"Bundle signature SHA3-256 . {signature_fingerprint}",
             "",
+            *poll_worker_signoff_lines(),
             "Witness 1 signature: ____________________",
             "Witness 2 signature: ____________________",
             "Witness 1 fingerprint check: ____________",

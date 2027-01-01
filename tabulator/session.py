@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import weakref
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from crypto.pq_sign import (
     public_key_fingerprint,
     sign_bytes,
 )
+from crypto.sealed_audit import public_envelope_view, seal_poll_workers
 from crypto.verify_bundle import (
     BUNDLE_FORMAT,
     BUNDLE_VERSION,
@@ -31,9 +33,19 @@ from crypto.verify_bundle import (
     verify_bundle,
 )
 from tabulator.ballot_spec import load_ballot_spec
+from tabulator.clock import (
+    CLOCK_SEAL_NAME,
+    apply_system_clock,
+    inspect_clock,
+    parse_iso,
+    plain_language_datetime,
+    read_last_sealed_wall_time,
+    utc_now_iso,
+)
 from tabulator.data_dir import next_part_dir, resolve_data_dir
 from tabulator.os_verify import read_os_verification_status
 from tabulator.omr import interpret_ballot, render_overlay
+from tabulator.poll_workers import PollWorkerError, validate_two_full_names
 from tabulator.printer import (
     ballot_audit_line,
     closing_tally_tape,
@@ -49,6 +61,17 @@ DEFAULT_WORK = ROOT / "var" / "session"
 STORAGE_ERROR_MESSAGE = (
     "RBO_DATA storage error: the ballot was not recorded. "
     "Check that the Election Day volume is inserted, writable, and has free space."
+)
+
+CLOCK_CONFIRM_REQUIRED = (
+    "Two poll workers must confirm the date and time before polls can open."
+)
+CLOCK_REVIEW_REQUIRED = (
+    "The computer clock looks wrong or was set backward. "
+    "Two poll workers must review the date and time before opening polls."
+)
+TALLY_LOCKED_MESSAGE = (
+    "This day's tally is locked. No more ballots can be scanned into this closed session."
 )
 
 
@@ -74,14 +97,14 @@ class PrecinctSession:
         self.work_dir.mkdir(parents=True, exist_ok=True)
         self._explicit_data_dir = data_dir
         self.data_root = resolve_data_dir(data_dir) if data_dir is not None else resolve_data_dir()
-        self.is_sample_election = str(self.spec.get('election_id') or '').startswith('sample-')
+        self.is_sample_election = str(self.spec.get("election_id") or "").startswith("sample-")
         if require_data is not None:
             self.require_data = bool(require_data)
         else:
-            env_req = os.environ.get('RBO_REQUIRE_DATA', '').strip().lower()
-            if env_req in {'1', 'true', 'yes'}:
+            env_req = os.environ.get("RBO_REQUIRE_DATA", "").strip().lower()
+            if env_req in {"1", "true", "yes"}:
                 self.require_data = True
-            elif env_req in {'0', 'false', 'no'}:
+            elif env_req in {"0", "false", "no"}:
                 self.require_data = False
             else:
                 self.require_data = not self.is_sample_election
@@ -117,10 +140,232 @@ class PrecinctSession:
         self.closed_at: str | None = None
         self.part_dir: Path | None = None
         self.last_ballot_durable = False
+        self.clock_confirmed = False
+        self.clock_review_confirmed = False
+        self.clock_adjusted = False
+        self.clock_old_time: str | None = None
+        self.clock_new_time: str | None = None
+        self.confirmed_at: str | None = None
+        self.opening_seal: dict[str, Any] | None = None
+        self.closing_seal: dict[str, Any] | None = None
+        self.opening_confirmation_hash: str | None = None
+        self.closing_confirmation_hash: str | None = None
+        self.tally_locked = False
+        self.clock_report = inspect_clock(self.data_root)
+        self._record_boot_clock_check()
+
+    def _record_boot_clock_check(self) -> None:
+        report = self.clock_report
+        self.audit.record(
+            "boot_clock_check",
+            {
+                "wall_time": report["now"],
+                "monotonic_ns": report["monotonic_ns"],
+                "last_sealed_wall_time": report.get("last_sealed_wall_time"),
+                "sanity_floor": report.get("sanity_floor"),
+                "needs_review": report.get("needs_review"),
+            },
+        )
+        for anomaly in report.get("anomalies") or []:
+            self.audit.record(
+                str(anomaly.get("event") or "CLOCK_OUT_OF_WINDOW"),
+                {
+                    "detail": anomaly.get("detail"),
+                    "wall_time": anomaly.get("now") or report["now"],
+                    "last_sealed_wall_time": anomaly.get("last_sealed_wall_time"),
+                    "sanity_floor": anomaly.get("sanity_floor"),
+                    "sanity_ceiling": anomaly.get("sanity_ceiling"),
+                },
+            )
+        self._persist_clock_seal()
+
+    def _persist_clock_seal(self) -> None:
+        now = utc_now_iso()
+        previous = read_last_sealed_wall_time(self.data_root) if self.data_root is not None else None
+        last_wall_time = now
+        previous_dt = parse_iso(previous)
+        now_dt = parse_iso(now)
+        if previous_dt is not None and now_dt is not None and previous_dt > now_dt:
+            # Keep the later sealed time so a backward clock change stays visible.
+            last_wall_time = previous
+        payload = {
+            "last_wall_time": last_wall_time,
+            "last_monotonic_ns": self.clock_report.get("monotonic_ns"),
+            "audit_head": self.audit.head,
+        }
+        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        try:
+            write_fsync(self.work_dir / CLOCK_SEAL_NAME, text)
+            if self.data_root is not None:
+                write_fsync(self.data_root / CLOCK_SEAL_NAME, text)
+        except OSError:
+            pass
+
+    def _public_clock_status(self) -> dict[str, Any]:
+        report = inspect_clock(self.data_root)
+        self.clock_report = report
+        needs_review = bool(report.get("needs_review")) and not self.clock_review_confirmed
+        pending = (not self.clock_confirmed) or needs_review
+        if self.tally_locked:
+            pill = "Polls closed: today's tally is locked"
+            kind = "ok"
+        elif needs_review:
+            pill = (
+                "Clock warning: the date or time looks wrong or was set backward. "
+                "Two poll workers must review it before opening polls."
+            )
+            kind = "warn"
+        elif not self.clock_confirmed:
+            pill = (
+                "Clock check needed: two poll workers must confirm the date and time "
+                "before scanning is allowed."
+            )
+            kind = "warn"
+        elif self.state == "open":
+            pill = "Clock confirmed: ready to scan ballots"
+            kind = "ok"
+        else:
+            pill = "Clock confirmed: ready to open polls"
+            kind = "ok"
+        return {
+            "wall_time": report["now"],
+            "wall_time_plain": report["now_plain"],
+            "confirmed": self.clock_confirmed,
+            "review_confirmed": self.clock_review_confirmed,
+            "adjusted": self.clock_adjusted,
+            "old_wall_time": self.clock_old_time,
+            "new_wall_time": self.clock_new_time,
+            "needs_review": needs_review,
+            "pending": pending,
+            "anomalies": report.get("anomalies") or [],
+            "pill": pill,
+            "pill_kind": kind,
+            "opening_confirmation_hash": self.opening_confirmation_hash,
+            "closing_confirmation_hash": self.closing_confirmation_hash,
+            "tally_locked": self.tally_locked,
+        }
+
+    def confirm_opening_clock(self, worker_1: str, worker_2: str) -> dict[str, Any]:
+        if self.state == "open":
+            raise SessionError("precinct is already open")
+        try:
+            first, second = validate_two_full_names(worker_1, worker_2)
+        except PollWorkerError as exc:
+            raise SessionError(str(exc)) from exc
+        report = inspect_clock(self.data_root)
+        self.clock_report = report
+        confirmed_at = utc_now()
+        extra = {
+            "confirmed_at": confirmed_at,
+            "confirmed_at_plain": plain_language_datetime(confirmed_at),
+            "adjusted": self.clock_adjusted,
+            "old_wall_time": self.clock_old_time,
+            "new_wall_time": self.clock_new_time or confirmed_at,
+            "reviewed_anomaly": bool(report.get("needs_review")),
+        }
+        envelope = seal_poll_workers("opening", first, second, extra)
+        self.opening_seal = envelope
+        self.opening_confirmation_hash = envelope["envelope_sha3_256"]
+        self.clock_confirmed = True
+        self.clock_review_confirmed = True
+        self.confirmed_at = confirmed_at
+        if report.get("needs_review"):
+            self.audit.record(
+                "clock_review_confirmed",
+                {
+                    "confirmed_at": confirmed_at,
+                    "sealed_envelope_sha3_256": self.opening_confirmation_hash,
+                    "worker_count": 2,
+                },
+            )
+        self.audit.record(
+            "clock_confirmed",
+            {
+                "confirmed_at": confirmed_at,
+                "confirmed_at_plain": extra["confirmed_at_plain"],
+                "adjusted": self.clock_adjusted,
+                "old_wall_time": self.clock_old_time,
+                "new_wall_time": extra["new_wall_time"],
+                "sealed_envelope_sha3_256": self.opening_confirmation_hash,
+                "worker_count": 2,
+            },
+        )
+        self._write_sealed_record("opening", envelope)
+        self._persist_clock_seal()
+        return self.snapshot()
+
+    def adjust_clock(
+        self,
+        *,
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+    ) -> dict[str, Any]:
+        if self.clock_confirmed:
+            raise SessionError("the date and time are already confirmed")
+        if self.state == "open":
+            raise SessionError("cannot change the clock after polls are open")
+        try:
+            target = datetime(int(year), int(month), int(day), int(hour), int(minute), tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise SessionError("that date or time is not valid") from exc
+        old_time = utc_now()
+        try:
+            result = apply_system_clock(target)
+        except RuntimeError as exc:
+            raise SessionError(str(exc)) from exc
+        new_time = utc_now()
+        self.clock_adjusted = True
+        self.clock_old_time = old_time
+        self.clock_new_time = new_time
+        self.clock_report = inspect_clock(self.data_root)
+        self.audit.record(
+            "clock_adjusted",
+            {
+                "old_wall_time": old_time,
+                "new_wall_time": new_time,
+                "requested_wall_time": target.isoformat().replace("+00:00", "Z"),
+                "system_clock_set": bool(result.get("system_clock_set")),
+                "hardware_clock_synced": bool(result.get("hardware_clock_synced")),
+            },
+        )
+        for anomaly in self.clock_report.get("anomalies") or []:
+            self.audit.record(
+                str(anomaly.get("event") or "CLOCK_OUT_OF_WINDOW"),
+                {
+                    "detail": anomaly.get("detail"),
+                    "wall_time": anomaly.get("now"),
+                    "last_sealed_wall_time": anomaly.get("last_sealed_wall_time"),
+                },
+            )
+        self._persist_clock_seal()
+        return self.snapshot()
+
+    def _write_sealed_record(self, kind: str, envelope: dict[str, Any]) -> None:
+        text = json.dumps(envelope, indent=2, sort_keys=True) + "\n"
+        name = f"sealed_{kind}_poll_workers.json"
+        try:
+            write_fsync(self.work_dir / name, text)
+            if self.part_dir is not None:
+                write_fsync(self.part_dir / name, text)
+            elif self.data_root is not None:
+                write_fsync(self.data_root / name, text)
+        except OSError as exc:
+            raise StorageError(
+                "RBO_DATA storage error: the sealed poll-worker record could not be saved. "
+                "Check that the Election Day volume is inserted, writable, and has free space."
+            ) from exc
 
     def open_precinct(self) -> dict[str, Any]:
         if self.state == "open":
             raise SessionError("precinct is already open")
+        if not self.clock_confirmed or self.opening_seal is None:
+            raise SessionError(CLOCK_CONFIRM_REQUIRED)
+        report = inspect_clock(self.data_root)
+        if report.get("needs_review") and not self.clock_review_confirmed:
+            raise SessionError(CLOCK_REVIEW_REQUIRED)
         os_ver = read_os_verification_status(self.os_verification_path)
         if not os_ver.get("ok"):
             raise SessionError("OS SquashFS hash verification failed; refusing to open precinct")
@@ -131,7 +376,45 @@ class PrecinctSession:
                 "RBO_DATA persistent storage is required before opening polls. "
                 "Boot from the single Republic Ballot OS USB drive that also holds RBO_DATA."
             )
-        self.reset()
+        saved = {
+            "clock_confirmed": self.clock_confirmed,
+            "clock_review_confirmed": self.clock_review_confirmed,
+            "clock_adjusted": self.clock_adjusted,
+            "clock_old_time": self.clock_old_time,
+            "clock_new_time": self.clock_new_time,
+            "confirmed_at": self.confirmed_at,
+            "opening_seal": self.opening_seal,
+            "opening_confirmation_hash": self.opening_confirmation_hash,
+            "audit_records": self.audit.records,
+        }
+        self._wipe_secret_key()
+        self.state = "closed"
+        self.public_key = None
+        self.secret_key = None
+        self.audit = AuditLog()
+        self.audit._records = [dict(record) for record in saved["audit_records"]]
+        self.cvr_bodies = []
+        self.ballots = []
+        self.zero_tape = ""
+        self.closing_tape = ""
+        self.zero_tape_print = None
+        self.closing_tape_print = None
+        self.bundle = None
+        self.opened_at = None
+        self.closed_at = None
+        self.part_dir = None
+        self.last_ballot_durable = False
+        self.closing_seal = None
+        self.closing_confirmation_hash = None
+        self.clock_confirmed = saved["clock_confirmed"]
+        self.clock_review_confirmed = saved["clock_review_confirmed"]
+        self.clock_adjusted = saved["clock_adjusted"]
+        self.clock_old_time = saved["clock_old_time"]
+        self.clock_new_time = saved["clock_new_time"]
+        self.confirmed_at = saved["confirmed_at"]
+        self.opening_seal = saved["opening_seal"]
+        self.opening_confirmation_hash = saved["opening_confirmation_hash"]
+        self.tally_locked = False
         self.public_key, self.secret_key = generate_keypair(mutable=True)
         self._key_finalizer = weakref.finalize(self, liboqs.wipe, self.secret_key)
         self.opened_at = utc_now()
@@ -144,9 +427,22 @@ class PrecinctSession:
                 "precinct_id": self.spec["precinct_id"],
                 "public_key_fingerprint": fingerprint,
                 "opened_at": self.opened_at,
+                "confirmed_at": self.confirmed_at,
+                "opening_confirmation_hash": self.opening_confirmation_hash,
+                "clock_adjusted": self.clock_adjusted,
+                "old_wall_time": self.clock_old_time,
+                "new_wall_time": self.clock_new_time,
             },
         )
-        self.zero_tape = opening_zero_tape(self.spec, fingerprint, self.audit.head, os_verification=os_ver)
+        self.zero_tape = opening_zero_tape(
+            self.spec,
+            fingerprint,
+            self.audit.head,
+            os_verification=os_ver,
+            validated_at=self.confirmed_at,
+            validated_at_plain=plain_language_datetime(self.confirmed_at),
+            opening_confirmation_hash=self.opening_confirmation_hash,
+        )
         receipt = emit_receipt(self.zero_tape, self.work_dir / "zero_tape.txt")
         self.zero_tape_print = {
             "printed": bool(receipt.get("printed")),
@@ -165,6 +461,8 @@ class PrecinctSession:
             self.part_dir = next_part_dir(self.data_root)
             try:
                 write_fsync(self.part_dir / "zero_tape.txt", self.zero_tape)
+                if self.opening_seal is not None:
+                    self._write_sealed_record("opening", self.opening_seal)
                 # Empty signed snapshot so an opened-and-unvoted part still
                 # has a verifiable record after a power cut.
                 self._write_running_state(self.cvr_bodies)
@@ -175,11 +473,16 @@ class PrecinctSession:
                     "RBO_DATA storage error: the precinct could not be opened. "
                     "Check that the Election Day volume is inserted, writable, and has free space."
                 ) from exc
+        self._persist_clock_seal()
         return self.snapshot()
 
     def scan_ballot(self) -> dict[str, Any]:
+        if self.tally_locked or self.state == "closed-exported":
+            raise SessionError(TALLY_LOCKED_MESSAGE)
         if self.state != "open":
             raise SessionError("open the precinct before scanning ballots")
+        if not self.clock_confirmed:
+            raise SessionError(CLOCK_CONFIRM_REQUIRED)
         ballot_id = f"B-{len(self.ballots) + 1:04d}"
         image_path = self.work_dir / f"{ballot_id}.png"
         try:
@@ -238,27 +541,57 @@ class PrecinctSession:
             "\n".join(item["audit_line"] for item in self.ballots) + "\n",
             self.work_dir / "batch_audit.txt",
         )
+        self._persist_clock_seal()
         return ballot
 
     def tally(self) -> dict[str, Any]:
         records = [{"cvr": body} for body in self.cvr_bodies]
         return tally_from_cvrs(records, self.spec["contests"])
 
-    def close_precinct(self) -> dict[str, Any]:
+    def close_precinct(self, worker_1: str, worker_2: str) -> dict[str, Any]:
+        if self.tally_locked or self.state == "closed-exported":
+            raise SessionError(TALLY_LOCKED_MESSAGE)
         if self.state != "open":
             raise SessionError("precinct is not open")
         if self.public_key is None or self.secret_key is None:
             raise SessionError("precinct keys are missing")
+        try:
+            first, second = validate_two_full_names(worker_1, worker_2)
+        except PollWorkerError as exc:
+            raise SessionError(str(exc)) from exc
         closed_at = utc_now()
+        closing_envelope = seal_poll_workers(
+            "closing",
+            first,
+            second,
+            {
+                "closed_at": closed_at,
+                "closed_at_plain": plain_language_datetime(closed_at),
+                "opened_at": self.opened_at,
+                "opening_confirmation_hash": self.opening_confirmation_hash,
+            },
+        )
         exported_cvrs = prepare_exported_cvrs(self.cvr_bodies)
         tally = tally_from_cvrs(exported_cvrs, self.spec["contests"])
         close_audit = AuditLog()
         close_audit._records = [dict(record) for record in self.audit.records]
         close_audit.record(
+            "closing_signoff",
+            {
+                "closed_at": closed_at,
+                "sealed_envelope_sha3_256": closing_envelope["envelope_sha3_256"],
+                "worker_count": 2,
+                "opening_confirmation_hash": self.opening_confirmation_hash,
+            },
+        )
+        close_audit.record(
             "precinct_close",
             {
                 "closed_at": closed_at,
                 "ballots_cast": tally["ballots_cast"],
+                "opening_confirmation_hash": self.opening_confirmation_hash,
+                "closing_confirmation_hash": closing_envelope["envelope_sha3_256"],
+                "tally_locked": True,
             },
         )
         payload = {
@@ -268,11 +601,19 @@ class PrecinctSession:
             "precinct_name": self.spec["precinct_name"],
             "opened_at": self.opened_at,
             "closed_at": closed_at,
+            "confirmed_at": self.confirmed_at,
             "contests": self._contest_payload(),
             "audit_log": close_audit.records,
             "cvrs": exported_cvrs,
             "os_verification": read_os_verification_status(self.os_verification_path),
             "tally": tally,
+            "opening_confirmation_hash": self.opening_confirmation_hash,
+            "closing_confirmation_hash": closing_envelope["envelope_sha3_256"],
+            "sealed_audit": {
+                "opening": self.opening_seal,
+                "closing": closing_envelope,
+            },
+            "tally_locked": True,
         }
         bundle = self._sign_document(BUNDLE_FORMAT, payload)
         signature = bytes.fromhex(bundle["signature_hex"])
@@ -284,6 +625,13 @@ class PrecinctSession:
             fingerprint,
             close_audit.head,
             signature_fp,
+            opened_at=self.confirmed_at or self.opened_at,
+            closed_at=closed_at,
+            opened_at_plain=plain_language_datetime(self.confirmed_at or self.opened_at),
+            closed_at_plain=plain_language_datetime(closed_at),
+            opening_confirmation_hash=self.opening_confirmation_hash,
+            closing_confirmation_hash=closing_envelope["envelope_sha3_256"],
+            root_hash=bundle["payload_sha3_256"],
         )
         bundle_text = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
         try:
@@ -294,9 +642,23 @@ class PrecinctSession:
                 "detail": str(closing_receipt.get("detail") or ""),
                 "destination": closing_receipt.get("destination"),
             }
+            self._write_sealed_record("closing", closing_envelope)
             if self.part_dir is not None:
                 write_fsync(self.part_dir / "bundle.json", bundle_text)
                 write_fsync(self.part_dir / "closing_tape.txt", closing_tape)
+                write_fsync(
+                    self.part_dir / "TALLY_LOCKED",
+                    json.dumps(
+                        {
+                            "locked_at": closed_at,
+                            "root_hash": bundle["payload_sha3_256"],
+                            "closing_confirmation_hash": closing_envelope["envelope_sha3_256"],
+                        },
+                        indent=2,
+                        sort_keys=True,
+                    )
+                    + "\n",
+                )
                 unlink_fsync(self.part_dir / "state.json")
         except OSError as exc:
             self.audit.record("storage_error", {"detail": str(exc)})
@@ -305,12 +667,16 @@ class PrecinctSession:
                 "Check that the Election Day volume is inserted, writable, and has free space."
             ) from exc
         self.closed_at = closed_at
+        self.closing_seal = closing_envelope
+        self.closing_confirmation_hash = closing_envelope["envelope_sha3_256"]
         self.audit = close_audit
         self.bundle = bundle
         self.closing_tape = closing_tape
         self.state = "closed-exported"
+        self.tally_locked = True
         # The final bundle is signed and stored; no further signing is needed.
         self._wipe_secret_key()
+        self._persist_clock_seal()
         return self.snapshot()
 
     def export_bundle(self) -> dict[str, Any]:
@@ -341,7 +707,9 @@ class PrecinctSession:
         payload = dict(record.get("payload") or {})
         payload["usb_audit_hash"] = usb_hash
         payload["usb_audit_recorded_at"] = record.get("recorded_at")
-        return self.audit.record(event, payload)
+        recorded = self.audit.record(event, payload)
+        self._persist_clock_seal()
+        return recorded
 
     def reprint_tape(self, which: str = "zero") -> dict[str, Any]:
         """Send the opening zero tape or closing tape to the printer again."""
@@ -369,6 +737,7 @@ class PrecinctSession:
     def snapshot(self) -> dict[str, Any]:
         fingerprint = public_key_fingerprint(self.public_key) if self.public_key else None
         recovery = self._prior_parts_status()
+        clock = self._public_clock_status()
         return {
             "state": self.state,
             "election_id": self.spec["election_id"],
@@ -377,6 +746,7 @@ class PrecinctSession:
             "precinct_name": self.spec["precinct_name"],
             "opened_at": self.opened_at,
             "closed_at": self.closed_at,
+            "confirmed_at": self.confirmed_at,
             "ballots_cast": len(self.ballots),
             "public_key_fingerprint": fingerprint,
             "audit_head": self.audit.head,
@@ -398,6 +768,12 @@ class PrecinctSession:
             "prior_parts_recovered": recovery["prior_parts_recovered"],
             "prior_parts_ok": recovery["prior_parts_ok"],
             "prior_parts_inspected": recovery["prior_parts_inspected"],
+            "clock": clock,
+            "tally_locked": self.tally_locked,
+            "opening_confirmation_hash": self.opening_confirmation_hash,
+            "closing_confirmation_hash": self.closing_confirmation_hash,
+            "sealed_opening": public_envelope_view(self.opening_seal) if self.opening_seal else None,
+            "sealed_closing": public_envelope_view(self.closing_seal) if self.closing_seal else None,
         }
 
     def _prior_parts_status(self) -> dict[str, Any]:

@@ -16,6 +16,7 @@ from typing import Any
 from crypto.audit_log import canonical_json, sha3_256_hex, verify_chain
 from crypto.liboqs import LiboqsError
 from crypto.cvr import verify_exported_cvrs
+from crypto.sealed_audit import inspect_sealed_envelope, verify_sealed_envelope
 from crypto.pq_sign import (
     ALGORITHM,
     LEGACY_ALGORITHM,
@@ -552,6 +553,7 @@ def _verify_signed_object(
         audit_ok, audit_detail = verify_chain("audit", payload.get("audit_log", []))
         add("audit_hash_chain", audit_ok, audit_detail)
         _check_audit_events(payload.get("audit_log", []), add)
+        _check_sealed_poll_workers(payload, add)
 
     cvr_ok, cvr_detail = verify_exported_cvrs(payload.get("cvrs", []))
     add("cvr_shuffled_set", cvr_ok, cvr_detail)
@@ -571,6 +573,12 @@ def _verify_signed_object(
 
 def _check_audit_events(records: list[dict[str, Any]], add) -> None:
     allowed = {
+        "boot_clock_check",
+        "clock_adjusted",
+        "CLOCK_REGRESSION",
+        "CLOCK_OUT_OF_WINDOW",
+        "clock_review_confirmed",
+        "clock_confirmed",
         "precinct_open",
         "zero_tape_printed",
         "tape_reprint",
@@ -579,6 +587,7 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         "batch_checkpoint_written",
         "unauthorized_usb_blocked",
         "unauthorized_usb_alert_dismissed",
+        "closing_signoff",
         "precinct_close",
     }
     unexpected = [
@@ -617,6 +626,59 @@ def _check_audit_events(records: list[dict[str, Any]], add) -> None:
         if not orphaned_dismissals
         else f"orphaned USB alert dismissal(s) without matching preceding block: {orphaned_dismissals}",
     )
+
+
+def _check_sealed_poll_workers(payload: dict[str, Any], add) -> None:
+    records = payload.get("audit_log") or []
+    events = {record.get("event") for record in records if isinstance(record, dict)}
+    if "clock_confirmed" not in events and "closing_signoff" not in events:
+        return
+    sealed = payload.get("sealed_audit") if isinstance(payload.get("sealed_audit"), dict) else {}
+    opening_hash = None
+    closing_hash = None
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        body = record.get("payload") or {}
+        if record.get("event") == "clock_confirmed":
+            opening_hash = body.get("sealed_envelope_sha3_256")
+        if record.get("event") == "closing_signoff":
+            closing_hash = body.get("sealed_envelope_sha3_256")
+        public_blob = json.dumps(body)
+        if "worker_1_full_name" in public_blob or "worker_2_full_name" in public_blob:
+            add(
+                "sealed_poll_worker_names",
+                False,
+                "public audit payload contains poll-worker full names",
+            )
+            return
+    opening_ok, opening_detail = verify_sealed_envelope(
+        sealed.get("opening") if isinstance(sealed, dict) else None,
+        str(opening_hash or payload.get("opening_confirmation_hash") or ""),
+        expected_kind="opening",
+    )
+    add("sealed_opening_poll_workers", opening_ok, opening_detail)
+    if "closing_signoff" in events or payload.get("tally_locked"):
+        closing_ok, closing_detail = verify_sealed_envelope(
+            sealed.get("closing") if isinstance(sealed, dict) else None,
+            str(closing_hash or payload.get("closing_confirmation_hash") or ""),
+            expected_kind="closing",
+        )
+        add("sealed_closing_poll_workers", closing_ok, closing_detail)
+
+
+def inspect_bundle_poll_workers(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Recover sealed poll-worker full names for an official audit inspection."""
+    payload = bundle.get("payload") if isinstance(bundle.get("payload"), dict) else bundle
+    sealed = payload.get("sealed_audit") if isinstance(payload, dict) else None
+    if not isinstance(sealed, dict):
+        raise ValueError("bundle has no sealed poll-worker audit record")
+    result: dict[str, Any] = {}
+    if sealed.get("opening"):
+        result["opening"] = inspect_sealed_envelope(sealed["opening"])
+    if sealed.get("closing"):
+        result["closing"] = inspect_sealed_envelope(sealed["closing"])
+    return result
 
 
 def _report(
@@ -670,6 +732,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require ML-DSA-87 (CNSA 2.0) and reject legacy ML-DSA-65 records",
     )
+    parser.add_argument(
+        "--inspect-sealed-workers",
+        action="store_true",
+        help="Open the sealed poll-worker audit record for an official audit inspection",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -677,6 +744,18 @@ def main(argv: list[str] | None = None) -> int:
     except LiboqsError as exc:
         print(f"Republic Ballot OS verification: ERROR: {exc}", file=sys.stderr)
         return 2
+    if args.inspect_sealed_workers:
+        try:
+            document = load_json_document(args.bundle) if args.bundle.is_file() else None
+            if document is None:
+                print("Republic Ballot OS verification: ERROR: sealed inspection needs a bundle file", file=sys.stderr)
+                return 2
+            recovered = inspect_bundle_poll_workers(document)
+        except Exception as exc:
+            print(f"Republic Ballot OS verification: ERROR: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(recovered, indent=2, sort_keys=True))
+        return 0 if report["ok"] else 1
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
