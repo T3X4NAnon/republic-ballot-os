@@ -258,6 +258,11 @@ def test_kiosk_status_surfaces_alert_and_ack_logs_without_losing_ballots(
     assert "/api/usb-alert/ack" in js
     assert "usb-alert" in js
 
+    confirm = client.post(
+        "/api/clock/confirm",
+        json={"worker_1": "Morgan Ellis", "worker_2": "Riley Chen"},
+    )
+    assert confirm.status_code == 200
     opened = client.post("/api/open")
     assert opened.status_code == 200
     scan = client.post("/api/scan")
@@ -284,7 +289,7 @@ def test_kiosk_status_surfaces_alert_and_ack_logs_without_losing_ballots(
     dismissal = next(item for item in kiosk_session.audit.records if item["event"] == EVENT_DISMISSED)
     assert dismissal["payload"]["event_id"] == recorded["hash"]
 
-    closed = client.post("/api/close")
+    closed = client.post("/api/close", json={"worker_1": "Sam Patel", "worker_2": "Casey Nguyen"})
     assert closed.status_code == 200
     bundle = kiosk_session.export_bundle()
     report = verify_bundle(bundle)
@@ -308,6 +313,11 @@ def test_usb_event_before_open_is_ingested_when_precinct_opens(tmp_path, monkeyp
     client.headers.update({"Authorization": f"Bearer {KIOSK_TOKEN}"})
     status = client.get("/api/status").json()
     assert status["usb_alert"]["event_id"] == recorded["hash"]
+    confirm = client.post(
+        "/api/clock/confirm",
+        json={"worker_1": "Morgan Ellis", "worker_2": "Riley Chen"},
+    )
+    assert confirm.status_code == 200
     opened = client.post("/api/open")
     assert opened.status_code == 200
     events = [item["event"] for item in kiosk_session.audit.records]
@@ -316,6 +326,7 @@ def test_usb_event_before_open_is_ingested_when_precinct_opens(tmp_path, monkeyp
 
 def test_session_scan_continues_after_usb_event(tmp_path, mock_sane_scanner):
     session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     session.scan_ballot()
     guard = _guard(tmp_path)
@@ -324,7 +335,7 @@ def test_session_scan_continues_after_usb_event(tmp_path, mock_sane_scanner):
     session.scan_ballot()
     assert len(session.ballots) == 2
     session.record_usb_event(guard.dismiss(record["hash"]))
-    snapshot = session.close_precinct()
+    snapshot = session.close_precinct("Sam Patel", "Casey Nguyen")
     assert snapshot["ballots_cast"] == 2
     report = verify_bundle(session.export_bundle())
     assert report["ok"], report
@@ -429,6 +440,7 @@ def test_kiosk_restart_before_open_preserves_and_ingests_without_duplication(tmp
     assert len(guard2.pending_session_records()) == 1
 
     session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     pending = guard2.pending_session_records()
     ingested = [r for r in pending if session.record_usb_event(r) is not None]
@@ -447,6 +459,7 @@ def test_kiosk_restart_before_open_preserves_and_ingests_without_duplication(tmp
 
 def test_verify_bundle_rejects_orphaned_usb_dismissal(tmp_path):
     session = PrecinctSession(work_dir=tmp_path / "session")
+    session.confirm_opening_clock("Morgan Ellis", "Riley Chen")
     session.open_precinct()
     # Record a dismissal with no preceding unauthorized_usb_blocked
     session.audit.record(
@@ -459,7 +472,7 @@ def test_verify_bundle_rejects_orphaned_usb_dismissal(tmp_path):
             "serial": "ORPHAN",
         },
     )
-    session.close_precinct()
+    session.close_precinct("Sam Patel", "Casey Nguyen")
     bundle = session.export_bundle()
     report = verify_bundle(bundle)
     assert report["ok"] is False

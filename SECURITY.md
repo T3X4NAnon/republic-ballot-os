@@ -33,6 +33,8 @@ model, the air-gap verification checklist, and how to report vulnerabilities.
 - Accidental counting of overvotes or marginal marks
 - Injection of synthetic or simulated ballots into the precinct tally
 - Silent insertion of an unauthorized USB storage device after boot
+- BIOS clock spoofing used to scan ballots before opening or after closing
+- Reordering audit events by changing only the wall clock
 - Boot of a writable or networked system that can exfiltrate ballot images
 - Publication of CVRs in scan order, with timestamps or sequential scan numbers
 - Substitution of an unwitnessed signing key
@@ -110,6 +112,8 @@ Debian LTS patch.
 | Undetected software swap | SHA3-256 self-check of application files; SHA256 and SHA3-256 image manifests |
 | Synthetic ballot injection | Production scanning accepts only a physical SANE USB scanner; missing hardware fails closed; test ballot generators stay in `tests/` and are excluded from the live image |
 | Unauthorized USB storage | After boot, only the pinned boot stick is accepted as USB storage. Any other USB disk stays unmounted, is recorded in the SHA3-256 audit chain, and raises a poll-worker banner until acknowledged. USB scanners, printers, and HID devices do not raise that banner |
+| BIOS clock spoofing | No NTP, GPS, or RF time source. Two poll workers confirm the on-screen date and time before opening. Wall-clock regression or an out-of-window clock records `CLOCK_REGRESSION` or `CLOCK_OUT_OF_WINDOW` and requires two-worker review. Audit order also uses sequence numbers and `CLOCK_MONOTONIC` |
+| Tally lock and sealed names | Opening and closing each require two distinct poll-worker full names. Closing workers need not be the opening pair. Names are sealed into the hash chain and omitted from public tapes. Closing permanently locks that session's tally against further scans |
 | Secret-key leakage | ML-DSA-87 private key remains in RAM and is never written to disk |
 
 Signing uses Open Quantum Safe's compiled, constant-time C `liboqs`
@@ -131,7 +135,9 @@ a deploying jurisdiction's certification step.
    a plain-English alert, records the blocked insertion, and keeps the
    banner until a poll worker acknowledges it. The OS boot partition stays
    read-only. See [docs/USB_STORAGE.md](docs/USB_STORAGE.md).
-4. Witness the opening zero tape, including the full public-key fingerprint.
+4. Confirm the on-screen date and time with two poll workers, then witness the
+   opening zero tape, including the full public-key fingerprint and the
+   handwritten initial and signature lines. Typed names are not printed.
 5. If power fails, leave prior `RBO_DATA` `part_XX/` directories untouched.
    After reboot, read the status-strip count `Prior parts recovered: N ballots`,
    reconcile a single ambiguous in-flight ballot against the poll book and

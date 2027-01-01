@@ -18,12 +18,16 @@ the network unplugged.
 2. Connect the ballot scanner and the audit-tape printer by USB.
 3. Wait a few seconds. The live image registers local USB queues and
    localhost IPP-USB endpoints automatically.
-4. Open the precinct. If no SANE scanner is present, scanning fails closed
+4. Confirm the on-screen date and time. Two poll workers enter their full
+   names. If the clock is wrong, correct it on the same screen. Do not use
+   BIOS menus, network time, GPS, or radio clocks.
+5. Open the precinct. If no SANE scanner is present, scanning fails closed
    and no Cast Vote Record is stored.
-5. Print the opening zero tape. Witnesses compare the ML-DSA-87 fingerprint
-   on the tape with the kiosk status strip.
+6. Print the opening zero tape. Witnesses compare the ML-DSA-87 fingerprint
+   on the tape with the kiosk status strip. Poll workers initial and sign
+   the tape by hand. Typed names are not printed.
 
-No printer or scanner setup wizard is required. The kiosk stays tap-only.
+No printer or scanner setup wizard is required.
 
 USB scanners and printers may be plugged in after boot. A spare USB thumb
 drive must not be plugged in. If one is inserted, Republic Ballot OS leaves
@@ -106,7 +110,7 @@ bug, Republic Ballot OS relies on defense-in-depth:
 - The CUPS systemd socket drop-in resets `ListenStream=` and then binds
   only those two local endpoints.
 - `FileDevice No` keeps `file:` printer URIs disabled.
-- `WebInterface No` removes the CUPS web UI from the tap-only kiosk.
+- `WebInterface No` removes the CUPS web UI from the kiosk.
 - Print and admin operations require `@SYSTEM` and localhost.
 - `republic-ballot-kiosk.service` runs as `User=root` `Group=root`.
   `cups-files.conf` sets `SystemGroup root lpadmin`, and `cupsd.conf`

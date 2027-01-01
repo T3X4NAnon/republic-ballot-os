@@ -41,7 +41,12 @@ def test_index_and_static_assets_are_offline():
     assert "I removed the USB drive and told the presiding judge" in home.text
     assert KIOSK_TOKEN in home.text
     assert "{{RBO_KIOSK_TOKEN}}" not in home.text
-    assert "<input" not in home.text
+    assert 'id="open-worker-1"' in home.text
+    assert 'id="close-worker-1"' in home.text
+    assert 'id="clock-confirm-btn"' in home.text
+    assert "Please read this before you type your name" in home.text
+    assert "sealed into this machine" in home.text
+    assert "criminal prosecution" in home.text
     assert 'id="osk"' not in home.text
     assert "keyboard-toggle" not in home.text
     assert "On-screen keyboard" not in home.text
@@ -92,6 +97,11 @@ def test_status_reports_integrity_and_airgap():
 
 def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
     client = _client()
+    confirm = client.post(
+        "/api/clock/confirm",
+        json={"worker_1": "Morgan Ellis", "worker_2": "Riley Chen"},
+    )
+    assert confirm.status_code == 200
     opened = client.post("/api/open")
     assert opened.status_code == 200
     body = opened.json()
@@ -122,7 +132,7 @@ def test_kiosk_open_scan_close_verify_flow(mock_sane_scanner):
     assert "ZERO TAPE" in tape.json()["zero_tape"]
     assert fingerprint in tape.json()["zero_tape"]
 
-    closed = client.post("/api/close")
+    closed = client.post("/api/close", json={"worker_1": "Sam Patel", "worker_2": "Casey Nguyen"})
     assert closed.status_code == 200
     assert closed.json()["has_bundle"] is True
     assert fingerprint in closed.json()["closing_tape"]
@@ -143,6 +153,11 @@ def test_scan_before_open_is_rejected():
 
 def test_scan_without_hardware_returns_error():
     client = _client()
+    confirm = client.post(
+        "/api/clock/confirm",
+        json={"worker_1": "Morgan Ellis", "worker_2": "Riley Chen"},
+    )
+    assert confirm.status_code == 200
     opened = client.post("/api/open")
     assert opened.status_code == 200
     response = client.post("/api/scan")
